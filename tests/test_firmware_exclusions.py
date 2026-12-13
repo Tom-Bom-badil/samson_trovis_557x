@@ -92,3 +92,29 @@ def test_bad_data_not_silently_accepted() -> None:
     for value in ({"manual": [1], "auto": ""}, {"manual": "2", "auto": [-1]}, 123):
         with pytest.raises(ValueError):
             m.option_parts(value)
+
+
+def test_probe_uses_only_exclusions_valid_for_read_identity() -> None:
+    m = _exclusion_state()
+    options = {
+        "excluded_registers": {"manual": "41", "auto": "42,73-76"},
+        "excluded_coils": {"manual": "8", "auto": "800-801"},
+        m.CONF_AUTO_EXCLUSIONS_FIRMWARE: 212,
+    }
+
+    assert m.effective_addresses(options, "excluded_registers", 212) == {
+        41,
+        42,
+        73,
+        74,
+        75,
+        76,
+    }
+    assert m.effective_addresses(options, "excluded_coils", 212) == {8, 800, 801}
+    assert m.effective_addresses(options, "excluded_registers", 263) == {41}
+    assert m.effective_addresses(options, "excluded_coils", 263) == {8}
+
+    changed = m.invalidate_for_model_change(options)
+    assert m.effective_addresses(changed, "excluded_registers", 212) == {41}
+    assert m.effective_addresses(changed, "excluded_coils", 212) == {8}
+    assert options[m.CONF_AUTO_EXCLUSIONS_FIRMWARE] == 212

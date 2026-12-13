@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 import voluptuous as vol
 from homeassistant.components.modbus import async_get_temporary_unit
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult
 from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -35,6 +35,8 @@ from .const import (
     CONF_CONNECTION_TYPE,
     CONF_DETECTED_SENSORS,
     CONF_DEVICE,
+    CONF_EXCLUDED_COILS,
+    CONF_EXCLUDED_REGISTERS,
     CONF_FIRMWARE,
     CONF_FRAMER,
     CONF_HEAT_METER_INDICES,
@@ -275,8 +277,12 @@ def _format_connection(data: dict[str, Any]) -> str:
 async def _async_probe(
     hass: HomeAssistant,
     data: dict[str, Any],
+    *,
+    entry: ConfigEntry | None = None,
 ) -> tuple[int, int, tuple[str, ...]] | None:
     """Probe a controller through a temporary Home Assistant Modbus unit."""
+    from .exclusion_state import effective_addresses, invalidate_for_model_change
+
     try:
         params = create_modbus_params(data)
         async with async_get_temporary_unit(
@@ -284,9 +290,24 @@ async def _async_probe(
             params,
             int(data[CONF_UNIT_ID]),
         ) as unit:
-            probe = await Trovis557x.async_probe(
-                with_read_retries(unit, "TROVIS probe")
-            )
+            probe_unit = with_read_retries(unit, "TROVIS probe")
+            if entry is None:
+                probe = await Trovis557x.async_probe(probe_unit)
+            else:
+                identity = await Trovis557x.async_identify(probe_unit)
+                options = entry.options
+                if identity.model != int(entry.data[CONF_MODEL]):
+                    options = invalidate_for_model_change(options)
+                probe = await Trovis557x.async_probe(
+                    probe_unit,
+                    identity=identity,
+                    excluded_registers=effective_addresses(
+                        options, CONF_EXCLUDED_REGISTERS, identity.firmware
+                    ),
+                    excluded_coils=effective_addresses(
+                        options, CONF_EXCLUDED_COILS, identity.firmware
+                    ),
+                )
     except (HomeAssistantError, ModbusError, OSError, ValueError):
         return None
 
@@ -417,7 +438,7 @@ class TrovisConfigFlow(ConfigFlow, domain=DOMAIN):
                         )
                     )
 
-                    probe = await _async_probe(self.hass, probe_data)
+                    probe = await _async_probe(self.hass, probe_data, entry=entry)
                     if probe is None:
                         errors["base"] = "cannot_connect"
                     else:
