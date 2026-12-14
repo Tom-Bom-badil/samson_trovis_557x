@@ -19,7 +19,8 @@ def test_rk4_simulation_helper_entity_contract() -> None:
     assert 'translation_key="ui_helper_simulation_values"' in simulation_source
     assert 'translation_placeholders={"component": "Rk4"}' in simulation_source
     assert "self._attr_device_info = None" in simulation_source
-    assert "coordinator.device.has_rk4" in sensor_source
+    assert "device = coordinator.device" in sensor_source
+    assert "if device.has_rk4:" in sensor_source
     assert "TrovisDomesticHotWaterSimulationSensor(coordinator)" in sensor_source
 
 

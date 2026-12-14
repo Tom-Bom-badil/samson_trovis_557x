@@ -18,8 +18,9 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import MATCH_ALL, EntityCategory
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from trovis_modbus import (
     OUTDOOR_TEMPERATURES,
@@ -824,24 +825,45 @@ def _uses_physical_sensor_statistics(description: TrovisSensorDescription) -> bo
     )
 
 
+def _is_remote_input(description: TrovisSensorDescription) -> bool:
+    """Return whether the sensor has role-dependent FG semantics."""
+    return (
+        description.component == "sensors"
+        and description.value_kind == "number"
+        and description.field in {"fg1", "fg2", "fg3"}
+    )
+
+
+def _remote_input_unit(
+    coordinator: TrovisCoordinator,
+    description: TrovisSensorDescription,
+) -> str | None:
+    """Return the confirmed native unit without guessing an unresolved role."""
+    device = coordinator.device
+    if device.remote_input_role(int(description.field[-1])) is None:
+        return None
+    return ha_unit_from_number(device.sensor_number_metadata(description.field))
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: TrovisConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up Trovis sensors."""
+    """Set up Trovis sensors; defer unresolved FG entities only."""
     coordinator = entry.runtime_data
+    device = coordinator.device
     descriptions = list(_GLOBAL)
     for index in rk1_to_rk3_indices(coordinator):
         descriptions.extend(_rk_sensor_descriptions(index))
         descriptions.extend(_pumps_and_valves_sensor_descriptions(index))
-    if coordinator.device.has_rk4:
+    if device.has_rk4:
         descriptions.extend(_RK4)
-    if coordinator.device.has_buffer_tank_circuit:
+    if device.has_buffer_tank_circuit:
         descriptions.extend(_BUFFER_TANK)
-    if coordinator.device.has_solar:
+    if device.has_solar:
         descriptions.extend(_SOLAR)
-    for index in coordinator.device.heat_meter_indices:
+    for index in device.heat_meter_indices:
         descriptions.extend(_heat_meter_sensor_descriptions(index))
     existing_keys = {description.key for description in descriptions}
     descriptions.extend(
@@ -850,8 +872,11 @@ async def async_setup_entry(
         if description.key not in existing_keys
     )
     statistics_manager = PhysicalSensorStatisticsManager(hass)
-    entities: list[SensorEntity] = [
-        TrovisSensor(
+    entities: list[SensorEntity] = []
+    pending: dict[str, TrovisSensorDescription] = {}
+
+    def make_sensor(description: TrovisSensorDescription) -> TrovisSensor:
+        return TrovisSensor(
             coordinator,
             description,
             statistics_manager=(
@@ -860,19 +885,77 @@ async def async_setup_entry(
                 else None
             ),
         )
-        for description in descriptions
-        if _description_supported(coordinator, description)
-    ]
+
+    for description in descriptions:
+        remote_input = _is_remote_input(description)
+        if remote_input and not coordinator.last_update_success:
+            # The first pooled read may not have populated any selectors.
+            # Keep only previously detected or explicitly added readable FG
+            # fields as candidates; recheck logical availability after recovery.
+            if (
+                description.field in device.detected_sensors
+                or description.field
+                in device.added_override_fields.get("sensors", frozenset())
+            ) and device.sensors.is_field_readable(description.field):
+                pending[description.key] = description
+            continue
+        if not _description_supported(coordinator, description):
+            continue
+        if remote_input and _remote_input_unit(coordinator, description) is None:
+            pending[description.key] = description
+            continue
+        entities.append(make_sensor(description))
+
     entities.extend(
         TrovisHeatingCurveSimulationSensor(coordinator, index)
-        for index in coordinator.device.room_heating_circuit_indices
+        for index in device.room_heating_circuit_indices
     )
-    if coordinator.device.has_rk4:
+    if device.has_rk4:
         entities.append(TrovisDomesticHotWaterSimulationSensor(coordinator))
     entities.append(TrovisModbusAddressScanSensor(coordinator))
     async_add_entities(entities)
     entry.async_on_unload(statistics_manager.stop)
     statistics_manager.start()
+
+    if not pending:
+        return
+
+    unsubscribe = None
+
+    @callback
+    def stop_pending() -> None:
+        """Remove the temporary listener once, including on entry unload."""
+        nonlocal unsubscribe
+        pending.clear()
+        if unsubscribe is not None:
+            unsubscribe()
+            unsubscribe = None
+
+    @callback
+    def add_ready_remote_inputs() -> None:
+        """Add each deferred FG entity once its role is known."""
+        if (
+            entry.state
+            not in (ConfigEntryState.LOADED, ConfigEntryState.SETUP_IN_PROGRESS)
+            or not coordinator.last_update_success
+            or coordinator.scan_active
+        ):
+            return
+        ready: list[SensorEntity] = []
+        for key, description in tuple(pending.items()):
+            if not _description_supported(coordinator, description):
+                continue
+            if _remote_input_unit(coordinator, description) is None:
+                continue
+            ready.append(make_sensor(description))
+            del pending[key]
+        if ready:
+            async_add_entities(ready)
+        if not pending:
+            stop_pending()
+
+    unsubscribe = coordinator.async_add_listener(add_ready_remote_inputs)
+    entry.async_on_unload(stop_pending)
 
 
 class TrovisSensor(TrovisEntity, SensorEntity):
@@ -1016,8 +1099,22 @@ class TrovisSensor(TrovisEntity, SensorEntity):
         }
 
     @property
+    def available(self) -> bool:
+        """Keep FG values unavailable unless their confirmed unit still matches."""
+        if not super().available:
+            return False
+        if not _is_remote_input(self.entity_description):
+            return True
+        unit = _remote_input_unit(self.coordinator, self.entity_description)
+        return unit is not None and unit == self._attr_native_unit_of_measurement
+
+    @property
     def native_value(self) -> object:
         """Return the current value in Home Assistant form."""
+        if _is_remote_input(self.entity_description) and not self.available:
+            # Never publish a value with a unit from another FG role.
+            return None
+
         if self.entity_description.value_kind == "heating_curves":
             if self._heating_curve_attributes() is None:
                 return "error"
