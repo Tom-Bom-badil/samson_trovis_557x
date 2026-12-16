@@ -405,7 +405,7 @@ _GLOBAL: tuple[TrovisSensorDescription, ...] = (
         translation_key="analog_output_voltage",
     ),
     _number_sensor(
-        "sensors",
+        "controller",
         "summer_outdoor_temperature_average",
         "Summer outdoor-temperature average",
         key="summer_outdoor_temperature_average",
