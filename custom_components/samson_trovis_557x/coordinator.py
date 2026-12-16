@@ -6,7 +6,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from time import monotonic
 
 from homeassistant.config_entries import ConfigEntry
@@ -58,6 +58,7 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
         entry: TrovisConfigEntry,
         device: Trovis557x,
         *,
+        polling_interval: timedelta = SCAN_INTERVAL,
         developer_mode: bool = False,
     ) -> None:
         """Initialize the TROVIS coordinator."""
@@ -66,9 +67,10 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
             _LOGGER,
             name=DOMAIN,
             config_entry=entry,
-            update_interval=SCAN_INTERVAL,
+            update_interval=polling_interval,
         )
 
+        self._polling_interval = polling_interval
         self.device = device
         self._developer_mode = developer_mode
         self._exclusion_reload_pending = False
@@ -173,7 +175,7 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
                 self.config_entry.title,
             )
             self._scan_active = False
-            self.update_interval = SCAN_INTERVAL
+            self.update_interval = self._polling_interval
             self.scan_status = "Failed"
             self.async_set_updated_data(self.device)
             self._notify_scan()
@@ -248,7 +250,7 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
             )
         finally:
             self._scan_active = False
-            self.update_interval = SCAN_INTERVAL
+            self.update_interval = self._polling_interval
             self._notify_scan()
             try:
                 if not self._scan_unloading:

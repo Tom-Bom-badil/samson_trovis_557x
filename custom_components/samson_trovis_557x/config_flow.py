@@ -8,9 +8,14 @@ from urllib.parse import urlsplit
 
 import voluptuous as vol
 from homeassistant.components.modbus import async_get_temporary_unit
-from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlowWithReload,
+)
 from homeassistant.const import CONF_NAME
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.selector import (
     NumberSelector,
@@ -41,9 +46,13 @@ from .const import (
     CONF_FRAMER,
     CONF_HEAT_METER_INDICES,
     CONF_HOST,
+    CONF_MODBUS_CONNECT_DELAY,
+    CONF_MODBUS_MESSAGE_SPACING,
+    CONF_MODBUS_TIMEOUT,
     CONF_MODEL,
     CONF_PARITY,
     CONF_PORT,
+    CONF_SCAN_INTERVAL,
     CONF_SLUG,
     CONF_STOPBITS,
     CONF_UNIT_ID,
@@ -60,6 +69,7 @@ from .const import (
     FRAMER_SOCKET,
     SERIAL_BAUDRATES,
 )
+from .timing import DEFAULT_TIMING_OPTIONS, modbus_timing, polling_interval
 
 _UNIT = NumberSelector(
     NumberSelectorConfig(
@@ -294,8 +304,9 @@ async def _async_probe(
             if entry is None:
                 probe = await Trovis557x.async_probe(probe_unit)
             else:
-                identity = await Trovis557x.async_identify(probe_unit)
                 options = entry.options
+                timing = modbus_timing(options)
+                identity = await Trovis557x.async_identify(probe_unit, **timing)
                 if identity.model != int(entry.data[CONF_MODEL]):
                     options = invalidate_for_model_change(options)
                 probe = await Trovis557x.async_probe(
@@ -307,8 +318,16 @@ async def _async_probe(
                     excluded_coils=effective_addresses(
                         options, CONF_EXCLUDED_COILS, identity.firmware
                     ),
+                    **timing,
                 )
-    except (HomeAssistantError, ModbusError, OSError, ValueError):
+    except (
+        HomeAssistantError,
+        ModbusError,
+        OSError,
+        TypeError,
+        ValueError,
+        OverflowError,
+    ):
         return None
 
     return probe.model, probe.firmware, probe.detected_sensors
@@ -318,6 +337,12 @@ class TrovisConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Trovis 557x."""
 
     VERSION = 2
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlowWithReload:
+        """Return the options flow for an existing controller."""
+        return TrovisOptionsFlow()
 
     _pending_data: dict[str, Any] | None = None
     _detected_model: int | None = None
@@ -548,4 +573,78 @@ class TrovisConfigFlow(ConfigFlow, domain=DOMAIN):
             title=name,
             data=data,
             options=options,
+        )
+
+
+class TrovisOptionsFlow(OptionsFlowWithReload):
+    """Configure polling and Modbus timing without changing the connection."""
+
+    async def async_step_init(
+        self,
+        user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Show and save timing options, keeping unrelated options intact."""
+        errors: dict[str, str] = {}
+        options = self.config_entry.options
+        if user_input is not None:
+            try:
+                polling_interval(user_input)
+                modbus_timing(user_input)
+            except (TypeError, ValueError, OverflowError):
+                errors["base"] = "invalid_timing"
+            else:
+                return self.async_create_entry(
+                    data={**options, **user_input},
+                )
+
+        values = {**DEFAULT_TIMING_OPTIONS, **options, **(user_input or {})}
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_SCAN_INTERVAL, default=values[CONF_SCAN_INTERVAL]
+                    ): NumberSelector(
+                        NumberSelectorConfig(
+                            min=1,
+                            step=1,
+                            mode=NumberSelectorMode.BOX,
+                            unit_of_measurement="s",
+                        )
+                    ),
+                    vol.Required(
+                        CONF_MODBUS_TIMEOUT, default=values[CONF_MODBUS_TIMEOUT]
+                    ): NumberSelector(
+                        NumberSelectorConfig(
+                            min=0.001,
+                            step=0.001,
+                            mode=NumberSelectorMode.BOX,
+                            unit_of_measurement="s",
+                        )
+                    ),
+                    vol.Required(
+                        CONF_MODBUS_CONNECT_DELAY,
+                        default=values[CONF_MODBUS_CONNECT_DELAY],
+                    ): NumberSelector(
+                        NumberSelectorConfig(
+                            min=0,
+                            step=0.001,
+                            mode=NumberSelectorMode.BOX,
+                            unit_of_measurement="s",
+                        )
+                    ),
+                    vol.Required(
+                        CONF_MODBUS_MESSAGE_SPACING,
+                        default=values[CONF_MODBUS_MESSAGE_SPACING],
+                    ): NumberSelector(
+                        NumberSelectorConfig(
+                            min=0,
+                            step=0.001,
+                            mode=NumberSelectorMode.BOX,
+                            unit_of_measurement="s",
+                        )
+                    ),
+                }
+            ),
+            errors=errors,
         )

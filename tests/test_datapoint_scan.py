@@ -28,7 +28,7 @@ def test_scan_buttons_and_root_sensor_are_connected() -> None:
     assert "async_modbus_write_guard" in (COMPONENT / "switch.py").read_text()
     assert "async_modbus_write_guard" in (COMPONENT / "select.py").read_text()
     assert "update_interval = None" in coordinator
-    assert "update_interval = SCAN_INTERVAL" in coordinator
+    assert coordinator.count("update_interval = self._polling_interval") == 2
     assert "async_scan_datapoints(" in coordinator
     assert "update.analyzed - self._scan_last_progress >= 200" in coordinator
     assert "_scan_last_update" not in coordinator

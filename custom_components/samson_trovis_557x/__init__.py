@@ -680,6 +680,9 @@ async def async_setup_entry(
 
     from .coordinator import TrovisCoordinator
 
+    # Timing imports the library; defer until the local developer override ran.
+    from .timing import modbus_timing, polling_interval
+
     if not hasattr(Trovis557x, "async_identify"):
         raise ConfigEntryNotReady(
             "Install the updated trovis-modbus library before starting "
@@ -695,14 +698,17 @@ async def async_setup_entry(
         model = int(settings[CONF_MODEL])
         detected_sensors = tuple(settings[CONF_DETECTED_SENSORS])
         heat_meter_indices = tuple(settings.get(CONF_HEAT_METER_INDICES, ()))
+        timing = modbus_timing(entry.options)
+        interval = polling_interval(entry.options)
         params = create_modbus_params(settings)
         unit = with_read_retries(
             async_get_unit(hass, entry, params, unit_id),
             entry.title,
         )
-    except (KeyError, TypeError, ValueError) as err:
+    except (KeyError, TypeError, ValueError, OverflowError) as err:
         raise ConfigEntryNotReady(
-            "The TROVIS config entry does not contain valid connection or probe data"
+            "The TROVIS config entry does not contain valid "
+            "connection, probe or timing data"
         ) from err
     except HomeAssistantError as err:
         raise ConfigEntryNotReady(str(err)) from err
@@ -711,7 +717,7 @@ async def async_setup_entry(
     # creation.  The HA integration does not interpret firmware address maps;
     # the Library alone selects applicable field overrides.
     try:
-        identity = await Trovis557x.async_identify(unit)
+        identity = await Trovis557x.async_identify(unit, **timing)
     except (ModbusError, OSError, ValueError) as err:
         raise ConfigEntryNotReady(
             f"Cannot read mandatory TROVIS model/firmware identity: {err}"
@@ -741,6 +747,7 @@ async def async_setup_entry(
             excluded_registers=excluded_registers,
             excluded_coils=excluded_coils,
             firmware_reference=identity.firmware,
+            **timing,
         )
     except ValueError as err:
         raise ConfigEntryNotReady(str(err)) from err
@@ -758,6 +765,7 @@ async def async_setup_entry(
         hass,
         entry,
         device,
+        polling_interval=interval,
         developer_mode=DEVELOPER_MODE,
     )
 

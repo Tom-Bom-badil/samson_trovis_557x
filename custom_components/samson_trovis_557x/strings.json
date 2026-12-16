@@ -48,6 +48,29 @@
       "reconfigure_successful": "Reconfiguration was successful."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Polling and Modbus timing",
+        "description": "All values are in seconds. Modbus settings also apply to the sniffer. Change the defaults only if needed.",
+        "data": {
+          "scan_interval": "Polling interval",
+          "modbus_timeout": "Modbus timeout",
+          "modbus_connect_delay": "Modbus connect delay",
+          "modbus_message_spacing": "Modbus message spacing"
+        },
+        "data_description": {
+          "scan_interval": "Waiting time between the end of one update and the start of the next. Default: 60 s.",
+          "modbus_timeout": "Requested Modbus response timeout. Default: 5 s.",
+          "modbus_connect_delay": "Additional waiting time after establishing a connection. Default: 0 s.",
+          "modbus_message_spacing": "Minimum waiting time between Modbus messages. Default: 0.2 s."
+        }
+      }
+    },
+    "error": {
+      "invalid_timing": "Enter valid timing values."
+    }
+  },
   "device": {
     "rk1": {
       "name": "Rk1 – Control circuit 1"

@@ -48,6 +48,29 @@
       "reconfigure_successful": "Die Neukonfiguration war erfolgreich."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Abfrageintervall und Modbus-Timing",
+        "description": "Alle Werte werden in Sekunden angegeben. Die Modbus-Einstellungen gelten auch für den Sniffer. Ändere die Standardwerte nur bei Bedarf.",
+        "data": {
+          "scan_interval": "Abfrageintervall",
+          "modbus_timeout": "Modbus-Timeout",
+          "modbus_connect_delay": "Modbus-Verbindungsverzögerung",
+          "modbus_message_spacing": "Modbus-Nachrichtenabstand"
+        },
+        "data_description": {
+          "scan_interval": "Wartezeit zwischen dem Ende einer Aktualisierung und dem Beginn der nächsten. Standard: 60 s.",
+          "modbus_timeout": "Angeforderte Wartezeit auf eine Modbus-Antwort. Standard: 5 s.",
+          "modbus_connect_delay": "Zusätzliche Wartezeit nach dem Verbindungsaufbau. Standard: 0 s.",
+          "modbus_message_spacing": "Mindestwartezeit zwischen Modbus-Nachrichten. Standard: 0,2 s."
+        }
+      }
+    },
+    "error": {
+      "invalid_timing": "Gib gültige Zeitwerte ein."
+    }
+  },
   "device": {
     "rk1": {
       "name": "Rk1 – Regelkreis 1"
