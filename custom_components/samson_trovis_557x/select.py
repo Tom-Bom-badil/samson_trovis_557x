@@ -434,7 +434,7 @@ class TrovisSelect(TrovisEntity, SelectEntity):
             if ownership is None:
                 return None
 
-            value = self._subsystem.active_mode
+            value = self._subsystem.effective_operating_mode
             if value is None:
                 return None
             try:

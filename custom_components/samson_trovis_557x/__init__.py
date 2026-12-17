@@ -563,7 +563,7 @@ class TrovisEntity(CoordinatorEntity["TrovisCoordinator"]):
         ) as err:
             raise HomeAssistantError(str(err)) from err
 
-        # The library verified active_mode and refreshed mode ownership. Publish
+        # The library verified the effective mode and refreshed ownership. Publish
         # those targeted cache updates without a full controller refresh.
         self.coordinator.async_set_updated_data(self.coordinator.device)
 
