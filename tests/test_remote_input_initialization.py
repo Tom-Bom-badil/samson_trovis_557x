@@ -41,6 +41,7 @@ class _Device:
         self.has_solar = False
         self.heat_meter_indices = ()
         self.room_heating_circuit_indices = ()
+        self.valve_control_circuit_indices = ()
 
     def remote_input_role(self, index):
         return self.units[f"fg{index}"]

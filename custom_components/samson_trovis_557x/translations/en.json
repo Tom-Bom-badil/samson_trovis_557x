@@ -762,6 +762,9 @@
       }
     },
     "switch": {
+      "heat_meter_enabled": {
+        "name": "Enable heat meter {index}"
+      },
       "write_access": {
         "name": "Write access"
       },

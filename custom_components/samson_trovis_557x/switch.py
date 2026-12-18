@@ -340,9 +340,10 @@ class TrovisHeatMeterEnableSwitch(TrovisEntity, SwitchEntity):
             f"wmz{index}_enabled",
             "controller",
             "switch",
+            translation_key="heat_meter_enabled",
+            translation_placeholders={"index": str(index)},
         )
         self._index = index
-        self._attr_name = f"Enable heat meter {index}"
 
     @property
     def available(self) -> bool:

@@ -762,6 +762,9 @@
       }
     },
     "switch": {
+      "heat_meter_enabled": {
+        "name": "WMZ{index} aktivieren"
+      },
       "write_access": {
         "name": "Schreibzugriff"
       },
@@ -831,7 +834,7 @@
         "name": "ZZ - Sniffer Start / Stop (dauert!)"
       },
       "clear_auto_exclusions": {
-        "name": "Automatisch ausgeschlossene Modbus-Adressen zurücksetzen"
+        "name": "Auto Ausschlüsse löschen"
       }
     }
   },

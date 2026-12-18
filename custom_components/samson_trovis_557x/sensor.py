@@ -856,6 +856,7 @@ async def async_setup_entry(
     descriptions = list(_GLOBAL)
     for index in rk1_to_rk3_indices(coordinator):
         descriptions.extend(_rk_sensor_descriptions(index))
+    for index in device.valve_control_circuit_indices:
         descriptions.extend(_pumps_and_valves_sensor_descriptions(index))
     if device.has_rk4:
         descriptions.extend(_RK4)

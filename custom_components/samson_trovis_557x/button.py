@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from homeassistant.components.button import ButtonEntity, ButtonEntityDescription
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import TrovisEntity
+from .const import DOMAIN
 from .coordinator import TrovisConfigEntry, TrovisCoordinator
 from .exclusion_state import clear_automatic
 
@@ -20,9 +22,9 @@ _START_STOP_SCAN = ButtonEntityDescription(
 
 _RESET_AUTOMATIC = ButtonEntityDescription(
     key="clear_auto_exclusions",
-    name="Reset automatically excluded Modbus addresses",
+    name="Auto-exclusions: Clear",
     entity_category=EntityCategory.CONFIG,
-    entity_registry_enabled_default=False,
+    entity_registry_enabled_default=True,
 )
 
 
@@ -31,7 +33,23 @@ async def async_setup_entry(
     entry: TrovisConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Add a disabled-by-default, local-only reset button."""
+    """Add controller-local maintenance buttons."""
+
+    if not entry.pref_disable_new_entities:
+        registry = er.async_get(hass)
+        entity_id = registry.async_get_entity_id(
+            "button",
+            DOMAIN,
+            f"{entry.entry_id}_{_RESET_AUTOMATIC.key}",
+        )
+        if entity_id is not None:
+            registry_entry = registry.async_get(entity_id)
+            if (
+                registry_entry is not None
+                and registry_entry.disabled_by == er.RegistryEntryDisabler.INTEGRATION
+            ):
+                registry.async_update_entity(entity_id, disabled_by=None)
+
     async_add_entities(
         [
             TrovisResetAutoExclusionsButton(entry.runtime_data),

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPONENT = ROOT / "custom_components" / "samson_trovis_557x"
@@ -298,6 +300,74 @@ def test_pumps_and_valves_device_contract() -> None:
     )[0]
     assert "BinarySensorDeviceClass.RUNNING" not in rk_actuators
     assert "BinarySensorDeviceClass.RUNNING" not in solar_actuators
+
+
+def test_dhw_valve_uses_central_actuator_view_without_creating_rk2() -> None:
+    """Exercise the actual sensor setup loops with lightweight HA doubles."""
+    path = COMPONENT / "sensor.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    setup = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "async_setup_entry"
+    )
+    valve_descriptions = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "_pumps_and_valves_sensor_descriptions"
+    )
+    # Compile only the first two setup loops, avoiding unrelated HA helpers.
+    loops = [node for node in setup.body if isinstance(node, ast.For)][:2]
+    code = compile(
+        ast.Module(body=[valve_descriptions, *loops], type_ignores=[]),
+        str(path),
+        "exec",
+    )
+
+    def number_sensor(component, field, name, **kwargs):
+        return SimpleNamespace(component=component, field=field, name=name, **kwargs)
+
+    for logical_slots, valve_slots in (
+        ((1, 4), (1, 2)),  # e.g. Anlage 11.0
+        ((4,), (2,)),  # Anlage 1.9: WW only
+        ((1, 3, 4), (1, 2, 3)),  # e.g. Anlage 13.0
+        ((1, 4), (1,)),  # e.g. Anlage 2.1: no separate WW valve
+        ((1, 2, 4), (1, 2)),  # Rk2 is an ordinary heating circuit
+    ):
+        device = SimpleNamespace(
+            control_circuit_indices=logical_slots,
+            valve_control_circuit_indices=valve_slots,
+        )
+        descriptions = []
+        exec(
+            code,
+            {
+                "device": device,
+                "coordinator": SimpleNamespace(device=device),
+                "descriptions": descriptions,
+                "TrovisSensorDescription": SimpleNamespace,
+                "rk1_to_rk3_indices": lambda coordinator: tuple(
+                    index
+                    for index in coordinator.device.control_circuit_indices
+                    if index <= 3
+                ),
+                "_rk_sensor_descriptions": lambda index: [f"rk{index}"],
+                "_number_sensor": number_sensor,
+            },
+        )
+
+        assert [item for item in descriptions if isinstance(item, str)] == [
+            f"rk{index}" for index in logical_slots if index <= 3
+        ]
+        valves = [item for item in descriptions if not isinstance(item, str)]
+        assert [item.key for item in valves] == [
+            f"pumps_and_valves_rk{index}_valve_setpoint" for index in valve_slots
+        ]
+        for item, index in zip(valves, valve_slots, strict=True):
+            assert item.component == f"rk{index}"
+            assert item.field == "valve_setpoint"
+            assert item.device_component == "pumps_and_valves"
 
 
 def test_rk4_cleanup_contract() -> None:
