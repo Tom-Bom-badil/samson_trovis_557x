@@ -63,6 +63,7 @@ from .const import (
 from .exclusion_state import effective_addresses, invalidate_stale_automatic
 
 if TYPE_CHECKING:
+    from trovis_modbus import Trovis557x
     from trovis_modbus.metadata import (
         BooleanMetadata,
         DatapointMetadata,
@@ -670,6 +671,28 @@ PLATFORMS = [
 ]
 
 
+async def _async_ensure_configuration_topology(device: Trovis557x) -> None:
+    """Never register circuit entities using the model-only topology fallback."""
+    if device.configuration_topology is not None:
+        return
+
+    try:
+        system_code = await device.async_read_system_code()
+    except (ModbusError, OSError, ValueError) as err:
+        raise ConfigEntryNotReady(
+            f"Cannot read mandatory TROVIS system code (HR40002): {err}"
+        ) from err
+
+    if device.configuration_topology is None:
+        raise ConfigEntryNotReady(f"Unknown TROVIS hydronic system {system_code:.1f}")
+
+    _LOGGER.info(
+        "TROVIS %s: Recovered system code %.1f via HR40002 before entity setup",
+        device.model,
+        system_code,
+    )
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry[TrovisCoordinator],
@@ -683,7 +706,7 @@ async def async_setup_entry(
     # Timing imports the library; defer until the local developer override ran.
     from .timing import modbus_timing, polling_interval
 
-    if not hasattr(Trovis557x, "async_identify"):
+    if not hasattr(Trovis557x, "async_read_system_code"):
         raise ConfigEntryNotReady(
             "Install the updated trovis-modbus library before starting "
             "this version of the HA integration"
@@ -776,6 +799,11 @@ async def async_setup_entry(
     # do not prevent the config entry from loading when single optional Modbus
     # blocks (coils or registers) cannot be read.
     await coordinator.async_refresh()
+
+    # The first pooled read may fail on an optional block before HR40002 is
+    # cached. Never let the model-only fallback create permanent HA entities.
+    # A targeted read can recover topology without blocking on optional data.
+    await _async_ensure_configuration_topology(device)
 
     # Register the physical TROVIS controller before any platform constructs
     # sub-device entities. Home Assistant 2026.9 deprecates identifier tuples
