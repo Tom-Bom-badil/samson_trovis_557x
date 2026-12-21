@@ -383,6 +383,9 @@
       "rotary_switch_not_automatic": {
         "name": "Mindestens ein Drehschalter nicht im Automatikbetrieb"
       },
+      "controller_manual_active": {
+        "name": "Handbetrieb aktiv"
+      },
       "manual_active": {
         "name": "{component} Betriebsart Hand"
       },

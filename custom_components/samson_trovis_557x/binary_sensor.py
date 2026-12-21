@@ -72,6 +72,13 @@ _CONTROLLER: tuple[TrovisBinaryDescription, ...] = (
         key="general_fault",
     ),
     _binary("controller", "summer_active", "Summer mode", key="summer_active"),
+    _binary(
+        "controller",
+        "manual_active",
+        "Manual mode active",
+        key="controller_manual_active",
+        translation_key="controller_manual_active",
+    ),
     # obsolete
     # _binary(
     #     "controller",

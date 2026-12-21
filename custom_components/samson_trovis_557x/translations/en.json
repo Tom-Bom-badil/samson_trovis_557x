@@ -383,6 +383,9 @@
       "rotary_switch_not_automatic": {
         "name": "At least one rotary switch not in automatic mode"
       },
+      "controller_manual_active": {
+        "name": "Manual mode active"
+      },
       "manual_active": {
         "name": "{component} - Mode manual"
       },
