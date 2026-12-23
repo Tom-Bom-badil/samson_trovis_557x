@@ -37,6 +37,7 @@ def _load_turn_off():
     namespace = {
         "TrovisWriteAccessError": TrovisWriteAccessError,
         "_LOGGER": logging.getLogger(__name__),
+        "logging": logging,
     }
     code = ast.Module(body=[method], type_ignores=[])
     exec(compile(code, str(_SWITCH), "exec"), namespace)
@@ -72,5 +73,6 @@ def test_turn_off_publishes_local_state_and_warns_only_if_unconfirmed(
         assert not caplog.records
     else:
         assert len(caplog.records) == 1
-        assert "not confirmed" in caplog.text
+        assert "did not confirm resetting TROVIS write access" in caplog.text
+        assert "disabling the HA write gate only" in caplog.text
         assert "private diagnostic" not in caplog.text

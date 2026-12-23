@@ -320,10 +320,10 @@ class TrovisWriteAccessSwitch(TrovisEntity, SwitchEntity):
                 await self.coordinator.device.async_disable_writing()
         except TrovisWriteAccessError as err:
             _LOGGER.warning(
-                "Write access is off in Home Assistant. The TROVIS "
-                "write access reset was not confirmed"
+                "Controller did not confirm resetting TROVIS write access; "
+                "disabling the HA write gate only",
+                exc_info=err if _LOGGER.isEnabledFor(logging.DEBUG) else None,
             )
-            _LOGGER.debug("TROVIS write access reset failed", exc_info=err)
 
         self.coordinator.async_set_updated_data(self.coordinator.device)
 
