@@ -319,10 +319,10 @@ class TrovisWriteAccessSwitch(TrovisEntity, SwitchEntity):
             async with self.coordinator.async_modbus_write_guard():
                 await self.coordinator.device.async_disable_writing()
         except TrovisWriteAccessError as err:
-            _LOGGER.debug(
-                "Controller rejected resetting TROVIS write access; "
+            _LOGGER.warning(
+                "Controller did not confirm resetting TROVIS write access; "
                 "disabling the HA write gate only",
-                exc_info=err,
+                exc_info=err if _LOGGER.isEnabledFor(logging.DEBUG) else None,
             )
 
         self.coordinator.async_set_updated_data(self.coordinator.device)

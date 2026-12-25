@@ -263,6 +263,9 @@ class _ReadRetryModbusUnit:
     forwarding the complete remaining ModbusUnit surface unchanged.
     """
 
+    # Let trovis-modbus avoid replaying a reset after the final read timeout.
+    trovis_retries_read_timeouts = _READ_RETRIES > 0
+
     def __init__(self, unit: Any, device_name: str) -> None:
         self._unit = unit
         self._device_name = device_name

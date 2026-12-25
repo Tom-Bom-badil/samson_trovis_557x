@@ -448,6 +448,7 @@ def test_timeout_retry_contract() -> None:
 
     assert "_READ_RETRIES = 2" in init_source
     assert "class _ReadRetryModbusUnit" in init_source
+    assert "trovis_retries_read_timeouts = _READ_RETRIES > 0" in init_source
     assert '"read_holding_registers"' in init_source
     assert '"read_coils"' in init_source
     assert "except ModbusTimeoutError" in init_source
