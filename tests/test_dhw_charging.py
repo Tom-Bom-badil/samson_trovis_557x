@@ -15,10 +15,10 @@ COMPONENT = (
 )
 PRIMARY = "intermediate_heating_function_enabled"
 MIRROR = "intermediate_heating_operation"
+PARALLEL = "parallel_pump_operation_enabled"
 FIELDS = {
-    "binary_sensor": ["parallel_pump_operation_enabled"],
     "number": ["parallel_pump_abort_time", "parallel_pump_flow_limit"],
-    "switch": ["circulation_during_charging"],
+    "switch": [PARALLEL, "circulation_during_charging"],
 }
 
 
@@ -50,7 +50,6 @@ def _platform(name):
                 "_description_supported",
                 "_switch_description_supported",
                 "_rk4_switch_descriptions",
-                "_binary",
                 "_number",
             }
         )
@@ -60,11 +59,9 @@ def _platform(name):
         _switch=lambda component, field, name, **kw: Switch(
             field, kw["key"], kw["translation_key"]
         ),
-        TrovisBinaryDescription=SimpleNamespace,
         TrovisNumberDescription=SimpleNamespace,
-        BinarySensorDeviceClass=SimpleNamespace(COLD="cold", RUNNING="running"),
         NumberMode=SimpleNamespace(BOX="box"),
-        EntityCategory=SimpleNamespace(CONFIG="config", DIAGNOSTIC="diagnostic"),
+        EntityCategory=SimpleNamespace(CONFIG="config"),
         component_supports_datapoint=lambda component, field: field in component,
     )
     helper = ast.parse((COMPONENT / "__init__.py").read_text())
@@ -104,11 +101,15 @@ def test_charging_field_selection(name):
             data = json.loads((COMPONENT / f"translations/{lang}.json").read_text())
             label = data["entity"][name][desc.translation_key]["name"]
             assert "{component}" in label
-            if name == "binary_sensor":
-                assert desc.entity_category == "diagnostic"
-                assert desc.device_class is None
-                if lang == "de":
-                    assert "Pumpenparallellauf (Einstellung)" in label
+            if field == PARALLEL:
+                assert ("Einstellung" if lang == "de" else "setting") in label
+                assert field not in data["entity"]["binary_sensor"]
+
+
+def test_parallel_pump_setting_is_only_a_switch():
+    """The setting must never be shown as actual pump activity."""
+    source = (COMPONENT / "binary_sensor.py").read_text(encoding="utf-8")
+    assert PARALLEL not in source
 
 
 def test_intermediate_heating_selects_one_address_with_stable_identity():
@@ -140,8 +141,9 @@ def test_intermediate_heating_selects_one_address_with_stable_identity():
     assert not selected()
 
 
-def test_stale_field_blocks_queued_write(monkeypatch):
-    """A changed F07 mapping during guard acquisition must prevent bus access."""
+@pytest.mark.parametrize("field", [PRIMARY, PARALLEL])
+def test_stale_field_blocks_queued_write(monkeypatch, field):
+    """Recheck the selected F07 address and F06 availability with the bus locked."""
     import asyncio
     import sys
     from contextlib import asynccontextmanager
@@ -188,12 +190,13 @@ def test_stale_field_blocks_queued_write(monkeypatch):
     exec(compile(tree, "<init>", "exec"), ns)
     entity = ns["TrovisEntity"].__new__(ns["TrovisEntity"])
     entity._component = "rk4"
-    entity.entity_description = SimpleNamespace(field=PRIMARY)
+    entity.entity_description = SimpleNamespace(field=field)
     device = SimpleNamespace(
         rk4=SimpleNamespace(
             async_write_datapoint=AsyncMock(),
-            intermediate_heating_function_enabled=False,
+            **{field: False},
         ),
+        dhw_charging_field_available={PARALLEL}.__contains__,
         intermediate_heating_field=PRIMARY,
         intermediate_heating_available=True,
         writing_enabled=True,
@@ -202,6 +205,7 @@ def test_stale_field_blocks_queued_write(monkeypatch):
     @asynccontextmanager
     async def guard():
         device.intermediate_heating_field = MIRROR
+        device.dhw_charging_field_available = lambda f: False
         yield
 
     entity.coordinator = SimpleNamespace(
@@ -212,6 +216,6 @@ def test_stale_field_blocks_queued_write(monkeypatch):
     )
     assert entity.available
     with pytest.raises(RuntimeError):
-        asyncio.run(entity._async_write_datapoint(PRIMARY, True))
+        asyncio.run(entity._async_write_datapoint(field, True))
     assert not entity.available
     device.rk4.async_write_datapoint.assert_not_awaited()

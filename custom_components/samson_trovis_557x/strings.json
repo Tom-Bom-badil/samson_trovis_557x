@@ -359,9 +359,6 @@
       "storage_tank_charging_pump_running": {
         "name": "{component} storage tank charging pump"
       },
-      "parallel_pump_operation_enabled": {
-        "name": "{component} Parallel pump operation (setting)"
-      },
       "disinfection_active": {
         "name": "{component} - Thermal disinfection active"
       },
@@ -821,6 +818,9 @@
       },
       "storage_tank_charging_enabled": {
         "name": "{component} storage tank charging enabled"
+      },
+      "parallel_pump_operation_enabled": {
+        "name": "{component} Parallel pump operation (setting)"
       },
       "circulation_during_charging": {
         "name": "{component} Circulation during storage charging"

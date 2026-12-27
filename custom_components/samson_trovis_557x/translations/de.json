@@ -359,9 +359,6 @@
       "storage_tank_charging_pump_running": {
         "name": "{component} Speicherladepumpe"
       },
-      "parallel_pump_operation_enabled": {
-        "name": "{component} Pumpenparallellauf (Einstellung)"
-      },
       "disinfection_active": {
         "name": "{component} Desinfektion läuft"
       },
@@ -821,6 +818,9 @@
       },
       "storage_tank_charging_enabled": {
         "name": "{component} Speicherladung freigegeben"
+      },
+      "parallel_pump_operation_enabled": {
+        "name": "{component} Pumpenparallellauf (Einstellung)"
       },
       "circulation_during_charging": {
         "name": "{component} Zirkulation während der Speicherladung"

@@ -170,6 +170,14 @@ _RK4: tuple[TrovisSwitchDescription, ...] = (
     ),
     _switch(
         "rk4",
+        "parallel_pump_operation_enabled",
+        "Rk4 parallel pump operation (setting)",
+        key="rk4_parallel_pump_operation_enabled",
+        translation_key="parallel_pump_operation_enabled",
+        translation_placeholders={"component": "Rk4"},
+    ),
+    _switch(
+        "rk4",
         "circulation_during_charging",
         "Rk4 circulation during storage charging",
         key="rk4_circulation_during_charging",
@@ -247,6 +255,7 @@ def _switch_description_supported(
         return coordinator.device.two_point_control_parameters_available(index)
 
     if description.key in {
+        "rk4_parallel_pump_operation_enabled",
         "rk4_intermediate_heating_function_enabled",
         "rk4_circulation_during_charging",
     }:
