@@ -39,7 +39,12 @@ def platform():
             or isinstance(node, ast.Assign)
         )
     ]
+    metadata = SimpleNamespace(
+        writable=True, number=SimpleNamespace(min_value=-20, max_value=5, step=0.1)
+    )
     namespace = dict(
+        metadata=metadata,
+        require_datapoint_metadata=lambda component, field: metadata,
         TrovisNumberDescription=SimpleNamespace,
         TrovisHelperNumberDescription=type("Helper", (), {}),
         TrovisEntity=type("Entity", (), {"available": True}),
@@ -83,6 +88,28 @@ def test_only_declared_rk1_thresholds_are_offered(platform):
     } == {"outdoor_cutoff_day", "outdoor_activation_day"}
 
 
+def test_threshold_requires_writable_numeric_limits(platform):
+    """A readable datapoint can be read-only or lack usable number limits."""
+    desc = next(d for d in platform._rk_number_descriptions(1) if d.field == FIELDS[2])
+    device = SimpleNamespace(
+        rk1=set(FIELDS), outdoor_threshold_field_available=set(FIELDS).__contains__
+    )
+    coordinator = SimpleNamespace(device=device)
+    supported = platform._description_supported
+    assert supported(coordinator, desc)
+    metadata = platform.metadata
+    metadata.writable = False
+    assert not supported(coordinator, desc)
+    metadata.writable = True
+    for attr in ("min_value", "max_value", "step"):
+        value = getattr(metadata.number, attr)
+        setattr(metadata.number, attr, None)
+        assert not supported(coordinator, desc)
+        setattr(metadata.number, attr, value)
+    metadata.number = None
+    assert not supported(coordinator, desc)
+
+
 def test_unavailable_threshold_blocks_writes_and_recovers(platform):
     """Check current support and actual readback on every edit."""
     field = "outdoor_activation_day"
@@ -109,6 +136,10 @@ def test_unavailable_threshold_blocks_writes_and_recovers(platform):
     entity._subsystem.outdoor_activation_day = None
     blocked()
     entity._subsystem.outdoor_activation_day = 0.0
+    # A mode change can repurpose only HR41038 despite a valid Rk1 profile.
+    device.outdoor_threshold_field_available = {FIELDS[0], FIELDS[1]}.__contains__
+    blocked()
+    device.outdoor_threshold_field_available = {field}.__contains__
     assert entity.available
     asyncio.run(entity.async_set_native_value(-8.5))
     entity._async_write_datapoint.assert_awaited_once_with(field, -8.5)

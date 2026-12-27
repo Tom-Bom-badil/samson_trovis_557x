@@ -20,6 +20,7 @@ from . import (
     TrovisEntity,
     component_supports_datapoint,
     ha_unit_from_number,
+    require_datapoint_metadata,
     require_number_metadata,
     rk1_to_rk3_indices,
 )
@@ -529,6 +530,23 @@ def _description_supported(
         return False
 
     if description.field in _RK1_OUTDOOR_THRESHOLDS:
+        metadata = require_datapoint_metadata(component, description.field)
+        number = metadata.number
+        if (
+            not metadata.writable
+            or number is None
+            or number.min_value is None
+            or number.max_value is None
+            or number.min_value >= number.max_value
+            or number.step is None
+            or number.step <= 0
+        ):
+            return False
+        supported = getattr(
+            coordinator.device, "outdoor_threshold_field_available", None
+        )
+        if callable(supported):
+            return supported(description.field) is True
         return getattr(coordinator.device, "has_rk1_outdoor_cutoffs", False) is True
 
     if description.field.startswith("control_parameter_"):
