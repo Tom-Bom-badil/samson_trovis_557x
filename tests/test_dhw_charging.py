@@ -139,9 +139,8 @@ def test_charging_field_selection(name):
                 assert field not in data["entity"]["binary_sensor"]
 
 
-@pytest.mark.parametrize("step", [0.1, 0.5, 1])
-def test_flow_limit_preserves_raw_precision_and_service_values(step):
-    """The library owns writable increments and checks service requests."""
+def test_whole_degree_flow_limit_preserves_read_and_service_precision():
+    """Pass fractional requests unchanged to the library for validation."""
     import asyncio
     from unittest.mock import AsyncMock
 
@@ -150,20 +149,24 @@ def test_flow_limit_preserves_raw_precision_and_service_values(step):
     desc = next(d for d in platform._RK4 if d.field == field)
     desc.native_unit_of_measurement = "°C"
     desc.device_class = "temperature"
-    platform.metadata.number = SimpleNamespace(min_value=20, max_value=90, step=step)
+    platform.metadata.number = SimpleNamespace(min_value=20, max_value=90, step=1)
     device = SimpleNamespace(rk4=SimpleNamespace(parallel_pump_flow_limit=40.1))
     entity = platform.TrovisNumber(SimpleNamespace(device=device), desc)
-    assert entity._attr_native_step == step
+    assert entity._attr_native_step == 1
     assert entity.native_value == 40.1
-    entity._async_write_datapoint = AsyncMock()
-    if step == 1:
-        entity._async_write_datapoint.side_effect = RuntimeError("invalid step")
+
+    for requested in (40.1, 40.5):
+        entity._async_write_datapoint = AsyncMock(
+            side_effect=RuntimeError("invalid step")
+        )
         with pytest.raises(RuntimeError, match="invalid step"):
-            asyncio.run(entity.async_set_native_value(40.5))
+            asyncio.run(entity.async_set_native_value(requested))
+        entity._async_write_datapoint.assert_awaited_once_with(field, requested)
         assert entity.native_value == 40.1
-    else:
-        asyncio.run(entity.async_set_native_value(40.5))
-    entity._async_write_datapoint.assert_awaited_once_with(field, 40.5)
+
+    entity._async_write_datapoint = AsyncMock()
+    asyncio.run(entity.async_set_native_value(41))
+    entity._async_write_datapoint.assert_awaited_once_with(field, 41)
 
 
 def test_parallel_pump_setting_is_only_a_switch():
