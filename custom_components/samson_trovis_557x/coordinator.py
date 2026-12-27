@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from time import monotonic
+from typing import Literal
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -33,6 +34,7 @@ from .const import (
     CONF_ACCESS_CODE,
     CONF_EXCLUDED_COILS,
     CONF_EXCLUDED_REGISTERS,
+    CONF_LOCAL_WRITE_LOCK,
     DOMAIN,
     SCAN_INTERVAL,
 )
@@ -42,6 +44,7 @@ from .exclusion_state import (
     with_confirmed_automatic,
 )
 from .read_exclusions import parse_address_list
+from .timing import modbus_timing
 
 _LOGGER = logging.getLogger(__name__)
 _DEV_LOGGER = logging.getLogger("TROVIS dev log")
@@ -75,6 +78,16 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
         self._developer_mode = developer_mode
         self._exclusion_reload_pending = False
         self._modbus_lock = asyncio.Lock()
+        self.local_write_lock = entry.options.get(CONF_LOCAL_WRITE_LOCK) is True
+        self._write_generation = 0
+        self._granted_generation: int | None = None
+        self._write_reset_pending = False
+        timing = modbus_timing(entry.options)
+        # Budget one write and up to three verification reads. Some
+        # transports retry busy responses below the library's retry loop.
+        self._write_access_timeout = timing["connect_delay"] + 4 * (
+            timing["timeout"] + timing["message_spacing"]
+        )
         self._scan_active = False
         self._scan_task: asyncio.Task[None] | None = None
         self._scan_listener: Callable[[], None] | None = None
@@ -121,18 +134,83 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
             self._scan_listener()
 
     @asynccontextmanager
-    async def async_modbus_write_guard(self) -> AsyncIterator[None]:
+    async def _async_bus_guard(self) -> AsyncIterator[None]:
         """Never allow HA-originated Modbus writes to overlap a scan/poll."""
-        if self._scan_active:
-            raise HomeAssistantError(
-                "TROVIS datapoint scan is running; writing is paused"
-            )
+        if self._scan_active or self._scan_unloading:
+            raise HomeAssistantError("TROVIS writes are paused during a scan or unload")
         async with self._modbus_lock:
-            if self._scan_active:
+            if self._scan_active or self._scan_unloading:
                 raise HomeAssistantError(
-                    "TROVIS datapoint scan is running; writing is paused"
+                    "TROVIS writes are paused during a scan or unload"
                 )
             yield
+
+    @property
+    def writing_enabled(self) -> bool:
+        """Only accept a device grant that has not been revoked locally."""
+        return (
+            not self._scan_unloading
+            and self._granted_generation == self._write_generation
+            and self.device.writing_enabled
+        )
+
+    def revoke_write_access(self) -> None:
+        """Close the HA gate immediately, even on older library versions."""
+        self._write_generation += 1
+        self._revoke_device_writing()
+
+    @asynccontextmanager
+    async def async_modbus_write_guard(
+        self,
+        *,
+        action: Literal["write", "enable", "disable", "mode"] = "write",
+    ) -> AsyncIterator[None]:
+        """Serialize writes and invalidate queued work as soon as OFF arrives."""
+        # Local-only installations must also gate external modes and AUTARK.
+        if action == "mode" and self.local_write_lock:
+            action = "write"
+        if action == "enable":
+            # Immediately hide a previous grant, even while queued for a poll.
+            self.revoke_write_access()
+        if action == "disable" and self._write_reset_pending:
+            raise HomeAssistantError("TROVIS write access reset in progress")
+        generation = self._write_generation
+
+        def check() -> None:
+            if self._scan_unloading:
+                raise HomeAssistantError("TROVIS is unloading")
+            if action in ("write", "enable") and generation != self._write_generation:
+                raise HomeAssistantError("TROVIS write access changed while waiting")
+            if action == "write" and not self.writing_enabled:
+                raise HomeAssistantError("Please enable writing for changes!")
+
+        if action in ("write", "mode"):
+            check()
+            async with self._async_bus_guard():
+                check()
+                yield
+            return
+
+        # Bound both queueing and I/O. A timed-out switch request must
+        # never be dispatched after a slow poll eventually releases the bus.
+        if action == "disable":
+            self._write_reset_pending = True
+        try:
+            check()
+            async with (
+                asyncio.timeout(self._write_access_timeout),
+                self._async_bus_guard(),
+            ):
+                check()
+                yield
+                if action == "enable":
+                    check()
+                    self._granted_generation = generation
+        finally:
+            if action == "disable":
+                self._write_reset_pending = False
+            elif self._granted_generation == generation:
+                self.async_update_listeners()
 
     def async_toggle_scan(self) -> None:
         """Start a fresh scan or request cancellation of the running scan."""
@@ -260,36 +338,49 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
             finally:
                 self._scan_task = None
 
-    async def async_stop_scan_for_unload(self) -> None:
-        """Cancel and await scan cleanup before unloading the config entry."""
+    def _revoke_device_writing(self) -> None:
+        """Synchronously drop the device grant when supported by the library."""
+        revoke = getattr(self.device, "revoke_local_writing", None)
+        if callable(revoke):
+            revoke()
+        self.async_update_listeners()
+
+    async def async_stop_scan_for_unload(self) -> bool:
+        """Reject new work, revoke permission and drain the shared bus."""
         self._scan_unloading = True
+        self._revoke_device_writing()
         task = self._scan_task
-        if task is not None and not task.done():
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+        try:
+            async with asyncio.timeout(15.0):
+                if task is not None and not task.done():
+                    task.cancel()
+                    # Do not let a scan suppress cancellation of the unload.
+                    await asyncio.wait({task})
+                async with self._modbus_lock:
+                    return True
+        except TimeoutError:
+            _LOGGER.warning("Timed out draining the TROVIS bus for unload")
+            return False
 
     async def _async_update_data(self) -> Trovis557x:
         """Refresh all TROVIS data."""
         started = monotonic()
 
-        if self._scan_active:
+        if self._scan_active or self._scan_unloading:
             # A scheduled/manual refresh can still arrive during the pause.
             # Keep the last known values without touching the Modbus unit.
             return self.device
         try:
             async with self._modbus_lock:
-                if self._scan_active:
+                if self._scan_active or self._scan_unloading:
                     return self.device
                 await self.device.async_update()
         except ModbusError as err:
             # Auto-exclusion confirmation also performs Modbus reads. It must
             # finish before a scan takes ownership of the consumer-local unit.
-            if not self._scan_active:
+            if not self._scan_active and not self._scan_unloading:
                 async with self._modbus_lock:
-                    if not self._scan_active:
+                    if not self._scan_active and not self._scan_unloading:
                         await self._async_diagnose_illegal_address(err)
             if self._developer_mode:
                 _DEV_LOGGER.info(

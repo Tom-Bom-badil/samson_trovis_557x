@@ -510,8 +510,6 @@ class TrovisEntity(CoordinatorEntity["TrovisCoordinator"]):
             TrovisWriteVerificationError,
         )
 
-        if not self.coordinator.device.writing_enabled:
-            raise HomeAssistantError("Please enable writing for changes!")
         try:
             async with self.coordinator.async_modbus_write_guard():
                 verified = await self._subsystem.async_write_datapoint(
@@ -545,7 +543,7 @@ class TrovisEntity(CoordinatorEntity["TrovisCoordinator"]):
         await self.coordinator.async_request_refresh()
 
     async def _async_set_operating_mode(self, value: object) -> None:
-        """Set one external operating mode without the HA write-access gate."""
+        """Set one external operating mode using the configured access policy."""
         from trovis_modbus import (
             TrovisValueValidationError,
             TrovisWriteAccessDisabledError,
@@ -554,7 +552,7 @@ class TrovisEntity(CoordinatorEntity["TrovisCoordinator"]):
         )
 
         try:
-            async with self.coordinator.async_modbus_write_guard():
+            async with self.coordinator.async_modbus_write_guard(action="mode"):
                 await self._subsystem.async_set_operating_mode(
                     value,
                     access_code=self.coordinator.access_code,
@@ -580,7 +578,7 @@ class TrovisEntity(CoordinatorEntity["TrovisCoordinator"]):
         )
 
         try:
-            async with self.coordinator.async_modbus_write_guard():
+            async with self.coordinator.async_modbus_write_guard(action="mode"):
                 await self._subsystem.async_release_operating_mode_control(
                     access_code=self.coordinator.access_code,
                 )
@@ -840,7 +838,8 @@ async def async_unload_entry(
     entry: ConfigEntry[TrovisCoordinator],
 ) -> bool:
     """Unload a Trovis 557x config entry."""
-    await entry.runtime_data.async_stop_scan_for_unload()
+    if not await entry.runtime_data.async_stop_scan_for_unload():
+        return False
     return await hass.config_entries.async_unload_platforms(
         entry,
         PLATFORMS,

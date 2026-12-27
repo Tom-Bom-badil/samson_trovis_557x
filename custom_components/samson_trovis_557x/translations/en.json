@@ -51,19 +51,21 @@
   "options": {
     "step": {
       "init": {
-        "title": "Polling and Modbus timing",
-        "description": "All values are in seconds. Modbus settings also apply to the sniffer. Change the defaults only if needed.",
+        "title": "Polling, Modbus and write access",
+        "description": "Timing values are in seconds. Modbus settings also apply to the sniffer. Change the defaults only if needed.",
         "data": {
           "scan_interval": "Polling interval",
           "modbus_timeout": "Modbus timeout",
           "modbus_connect_delay": "Modbus connect delay",
-          "modbus_message_spacing": "Modbus message spacing"
+          "modbus_message_spacing": "Modbus message spacing",
+          "local_write_lock": "Disable writing in Home Assistant only"
         },
         "data_description": {
           "scan_interval": "Waiting time between the end of one update and the start of the next. Default: 60 s.",
           "modbus_timeout": "Requested Modbus response timeout. Default: 5 s.",
           "modbus_connect_delay": "Additional waiting time after establishing a connection. Default: 0 s.",
-          "modbus_message_spacing": "Minimum waiting time between Modbus messages. Default: 0.2 s."
+          "modbus_message_spacing": "Minimum waiting time between Modbus messages. Default: 0.2 s.",
+          "local_write_lock": "By default, Home Assistant asks the controller to revoke write access. This option skips that request. Other clients may still write. Mode changes and returning control to AUTARK will also require HA write access."
         }
       }
     },
@@ -769,7 +771,17 @@
         "name": "Enable heat meter {index}"
       },
       "write_access": {
-        "name": "Write access"
+        "name": "Write access",
+        "state_attributes": {
+          "last_disable_result": {
+            "name": "Last attempt to disable writing",
+            "state": {
+              "controller_confirmed": "Confirmed by controller",
+              "unconfirmed": "Unconfirmed by controller",
+              "local_only": "Disabled in Home Assistant only"
+            }
+          }
+        }
       },
       "delayed_outdoor_temperature_adaptation_falling": {
         "name": "Delayed outdoor temperature adaptation (falling)"

@@ -46,6 +46,7 @@ from .const import (
     CONF_FRAMER,
     CONF_HEAT_METER_INDICES,
     CONF_HOST,
+    CONF_LOCAL_WRITE_LOCK,
     CONF_MODBUS_CONNECT_DELAY,
     CONF_MODBUS_MESSAGE_SPACING,
     CONF_MODBUS_TIMEOUT,
@@ -577,13 +578,13 @@ class TrovisConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class TrovisOptionsFlow(OptionsFlowWithReload):
-    """Configure polling and Modbus timing without changing the connection."""
+    """Configure polling, Modbus timing and write access per controller."""
 
     async def async_step_init(
         self,
         user_input: dict[str, Any] | None = None,
     ) -> ConfigFlowResult:
-        """Show and save timing options, keeping unrelated options intact."""
+        """Save options without replacing unrelated settings."""
         errors: dict[str, str] = {}
         options = self.config_entry.options
         if user_input is not None:
@@ -602,6 +603,10 @@ class TrovisOptionsFlow(OptionsFlowWithReload):
             step_id="init",
             data_schema=vol.Schema(
                 {
+                    vol.Required(
+                        CONF_LOCAL_WRITE_LOCK,
+                        default=values.get(CONF_LOCAL_WRITE_LOCK, False),
+                    ): bool,
                     vol.Required(
                         CONF_SCAN_INTERVAL, default=values[CONF_SCAN_INTERVAL]
                     ): NumberSelector(

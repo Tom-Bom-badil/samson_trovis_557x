@@ -286,6 +286,7 @@ class TrovisWriteAccessSwitch(TrovisEntity, SwitchEntity):
     """Root switch that enables or disables TROVIS write access."""
 
     _attr_icon = "mdi:pencil-lock"
+    _last_disable_result: str | None = None
 
     def __init__(self, coordinator: TrovisCoordinator) -> None:
         super().__init__(
@@ -299,33 +300,48 @@ class TrovisWriteAccessSwitch(TrovisEntity, SwitchEntity):
     @property
     def is_on(self) -> bool | None:
         """Return whether TROVIS writing is enabled."""
-        return self.coordinator.device.writing_enabled
+        return self.coordinator.writing_enabled
+
+    @property
+    def extra_state_attributes(self) -> dict[str, str]:
+        """Report the last OFF outcome, not a continuous hardware lock."""
+        if self._last_disable_result is None:
+            return {}
+        return {"last_disable_result": self._last_disable_result}
 
     async def async_turn_on(self, **kwargs: object) -> None:
         """Enable TROVIS writing."""
+        self._last_disable_result = None
         try:
-            async with self.coordinator.async_modbus_write_guard():
+            async with self.coordinator.async_modbus_write_guard(action="enable"):
                 await self.coordinator.device.async_enable_writing(
                     access_code=self.coordinator.access_code,
                 )
+        except TimeoutError:
+            raise HomeAssistantError("TROVIS write access timed out") from None
         except TrovisWriteAccessError as err:
             raise HomeAssistantError(str(err)) from err
 
-        self.coordinator.async_set_updated_data(self.coordinator.device)
-
     async def async_turn_off(self, **kwargs: object) -> None:
-        """Disable TROVIS writing."""
+        """Revoke permission first, including on duplicate OFF requests."""
+        local = self.coordinator.local_write_lock
+        self._last_disable_result = "local_only" if local else "unconfirmed"
+        self.coordinator.revoke_write_access()
+        if local:
+            return
         try:
-            async with self.coordinator.async_modbus_write_guard():
+            async with self.coordinator.async_modbus_write_guard(action="disable"):
                 await self.coordinator.device.async_disable_writing()
-        except TrovisWriteAccessError as err:
+        except (TrovisWriteAccessError, TimeoutError):
             _LOGGER.warning(
                 "Controller did not confirm resetting TROVIS write access; "
-                "disabling the HA write gate only",
-                exc_info=err if _LOGGER.isEnabledFor(logging.DEBUG) else None,
+                "disabling the HA write gate only"
             )
-
-        self.coordinator.async_set_updated_data(self.coordinator.device)
+        else:
+            # A newer ON attempt invalidates even a successful OFF result.
+            if self._last_disable_result is not None:
+                self._last_disable_result = "controller_confirmed"
+                self.coordinator.async_update_listeners()
 
 
 class TrovisHeatMeterEnableSwitch(TrovisEntity, SwitchEntity):

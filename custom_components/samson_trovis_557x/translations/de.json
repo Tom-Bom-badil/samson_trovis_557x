@@ -51,19 +51,21 @@
   "options": {
     "step": {
       "init": {
-        "title": "Abfrageintervall und Modbus-Timing",
-        "description": "Alle Werte werden in Sekunden angegeben. Die Modbus-Einstellungen gelten auch für den Sniffer. Ändere die Standardwerte nur bei Bedarf.",
+        "title": "Abfrage, Modbus und Schreibzugriff",
+        "description": "Zeitangaben in Sekunden. Die Modbus-Einstellungen gelten auch für den Sniffer. Ändere die Standardwerte nur bei Bedarf.",
         "data": {
           "scan_interval": "Abfrageintervall",
           "modbus_timeout": "Modbus-Timeout",
           "modbus_connect_delay": "Modbus-Verbindungsverzögerung",
-          "modbus_message_spacing": "Modbus-Nachrichtenabstand"
+          "modbus_message_spacing": "Modbus-Nachrichtenabstand",
+          "local_write_lock": "Beim Ausschalten nur in Home Assistant sperren"
         },
         "data_description": {
           "scan_interval": "Wartezeit zwischen dem Ende einer Aktualisierung und dem Beginn der nächsten. Standard: 60 s.",
           "modbus_timeout": "Angeforderte Wartezeit auf eine Modbus-Antwort. Standard: 5 s.",
           "modbus_connect_delay": "Zusätzliche Wartezeit nach dem Verbindungsaufbau. Standard: 0 s.",
-          "modbus_message_spacing": "Mindestwartezeit zwischen Modbus-Nachrichten. Standard: 0,2 s."
+          "modbus_message_spacing": "Mindestwartezeit zwischen Modbus-Nachrichten. Standard: 0,2 s.",
+          "local_write_lock": "Standardmäßig fordert Home Assistant beim Ausschalten eine Sperre am Regler an. Mit dieser Option entfällt der Sperrbefehl. Andere Clients können weiterhin schreiben. Auch Betriebsartwechsel und die Rückgabe an AUTARK benötigen dann die HA-Freigabe."
         }
       }
     },
@@ -769,7 +771,17 @@
         "name": "WMZ{index} aktivieren"
       },
       "write_access": {
-        "name": "Schreibzugriff"
+        "name": "Schreibzugriff",
+        "state_attributes": {
+          "last_disable_result": {
+            "name": "Letzter Sperrversuch",
+            "state": {
+              "controller_confirmed": "Sperre vom Regler bestätigt",
+              "unconfirmed": "Sperre vom Regler unbestätigt",
+              "local_only": "Nur in Home Assistant gesperrt"
+            }
+          }
+        }
       },
       "delayed_outdoor_temperature_adaptation_falling": {
         "name": "Verzögerte AT fallend"
