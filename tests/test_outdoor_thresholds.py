@@ -97,32 +97,41 @@ def test_only_declared_rk1_thresholds_are_offered(platform):
     } == {"outdoor_cutoff_day", "outdoor_activation_day"}
 
 
-@pytest.mark.parametrize("field", FIELDS)
-@pytest.mark.parametrize("step", [0.1, 0.5, 1])
-def test_threshold_step_is_independent_of_read_and_write_precision(
-    platform, field, step
+@pytest.mark.parametrize(
+    ("field", "reported", "invalid", "target"),
+    [
+        ("outdoor_cutoff_day", 16.2, (16.1, 16.5), 17),
+        ("outdoor_cutoff_night", 10.3, (10.1, 10.5), 11),
+        ("outdoor_activation_day", -15.2, (-15.1, -15.5), -16),
+    ],
+)
+def test_whole_degree_threshold_preserves_read_and_service_precision(
+    platform, field, reported, invalid, target
 ):
-    """Display the advertised step without rounding reports or service values."""
+    """Show whole-degree controls while keeping fractional reports and requests."""
     desc = next(d for d in platform._rk_number_descriptions(1) if d.field == field)
     desc.native_unit_of_measurement = "°C"
     desc.device_class = "temperature"
-    platform.metadata.number.step = step
-    measured = -15.2 if field == "outdoor_activation_day" else 2.3
-    requested = -15.1 if measured < 0 else 2.1
+    platform.metadata.number = SimpleNamespace(min_value=-20, max_value=50, step=1)
     device = SimpleNamespace(rk1={field}, has_rk1_outdoor_cutoffs=True)
     entity = platform.TrovisNumber(SimpleNamespace(device=device), desc)
-    entity._subsystem = SimpleNamespace(**{field: measured})
-    assert entity._attr_native_step == step
-    assert entity.native_value == measured
-    entity._async_write_datapoint = AsyncMock()
-    if step == 0.1:
-        asyncio.run(entity.async_set_native_value(requested))
-    else:
-        entity._async_write_datapoint.side_effect = RuntimeError("invalid step")
+    entity._subsystem = SimpleNamespace(**{field: reported})
+    assert entity._attr_native_step == 1
+    assert entity.native_value == reported
+
+    # Only the library validates the step. Never round -15.1 to a valid write.
+    for requested in invalid:
+        entity._async_write_datapoint = AsyncMock(
+            side_effect=RuntimeError("invalid step")
+        )
         with pytest.raises(RuntimeError, match="invalid step"):
             asyncio.run(entity.async_set_native_value(requested))
-        assert entity.native_value == measured
-    entity._async_write_datapoint.assert_awaited_once_with(field, requested)
+        entity._async_write_datapoint.assert_awaited_once_with(field, requested)
+        assert entity.native_value == reported
+
+    entity._async_write_datapoint = AsyncMock()
+    asyncio.run(entity.async_set_native_value(target))
+    entity._async_write_datapoint.assert_awaited_once_with(field, target)
 
 
 def test_threshold_requires_writable_numeric_limits(platform):
