@@ -55,6 +55,7 @@ def _platform_namespace() -> dict:
         "component_supports_datapoint": lambda component, field: (
             component.is_field_readable(field)
         ),
+        "dhw_charging_field_supported": lambda *_: False,
         "TrovisBinarySensor": lambda _coordinator, description: description,
     }
     exec(

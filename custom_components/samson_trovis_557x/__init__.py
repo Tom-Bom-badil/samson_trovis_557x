@@ -186,6 +186,36 @@ def component_supports_datapoint(
     return True
 
 
+_DHW_CHARGING_FIELDS = frozenset(
+    {
+        "parallel_pump_operation_enabled",
+        "parallel_pump_abort_time",
+        "parallel_pump_flow_limit",
+        "circulation_during_charging",
+        "intermediate_heating_function_enabled",
+        "intermediate_heating_operation",
+    }
+)
+
+
+def dhw_charging_field_supported(coordinator: TrovisCoordinator, field: str) -> bool:
+    """Check optional charging controls against the current library profile."""
+    device = coordinator.device
+    if field in {
+        "intermediate_heating_function_enabled",
+        "intermediate_heating_operation",
+    }:
+        selected = getattr(
+            device,
+            "intermediate_heating_field",
+            "intermediate_heating_function_enabled",
+        )
+        return device.intermediate_heating_available and selected == field
+
+    supported = getattr(device, "dhw_charging_field_available", None)
+    return callable(supported) and supported(field) is True
+
+
 def require_number_metadata(
     component: Any,
     field: str,
@@ -496,6 +526,20 @@ class TrovisEntity(CoordinatorEntity["TrovisCoordinator"]):
             self._component,
         )
 
+    @property
+    def available(self) -> bool:
+        """Invalidate a charging control when its field or profile changes."""
+        if self._component == "rk4":
+            field = getattr(getattr(self, "entity_description", None), "field", None)
+            if field in _DHW_CHARGING_FIELDS:
+                return (
+                    super().available
+                    and dhw_charging_field_supported(self.coordinator, field)
+                    and component_supports_datapoint(self._subsystem, field)
+                    and getattr(self._subsystem, field, None) is not None
+                )
+        return super().available
+
     async def _async_write_datapoint(
         self,
         field: str,
@@ -514,6 +558,14 @@ class TrovisEntity(CoordinatorEntity["TrovisCoordinator"]):
             raise HomeAssistantError("Please enable writing for changes!")
         try:
             async with self.coordinator.async_modbus_write_guard():
+                if (
+                    self._component == "rk4"
+                    and field in _DHW_CHARGING_FIELDS
+                    and not self.available
+                ):
+                    raise HomeAssistantError(
+                        "TROVIS charging field is no longer available"
+                    )
                 verified = await self._subsystem.async_write_datapoint(
                     field,
                     value,

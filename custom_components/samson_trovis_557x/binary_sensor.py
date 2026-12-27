@@ -16,6 +16,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from . import (
     TrovisEntity,
     component_supports_datapoint,
+    dhw_charging_field_supported,
     rk1_to_rk3_indices,
 )
 from .coordinator import TrovisConfigEntry, TrovisCoordinator
@@ -325,6 +326,13 @@ _RK4: tuple[TrovisBinaryDescription, ...] = (
     # ),
     _binary(
         "rk4",
+        "parallel_pump_operation_enabled",
+        "Parallel pump operation (setting)",
+        translation_key="parallel_pump_operation_enabled",
+        translation_placeholders={"component": "Rk4"},
+    ),
+    _binary(
+        "rk4",
         "disinfection_active",
         "Disinfection",
         BinarySensorDeviceClass.RUNNING,
@@ -453,6 +461,9 @@ def _description_supported(
     component = getattr(coordinator.device, description.component)
     if not component_supports_datapoint(component, description.field):
         return False
+
+    if description.field == "parallel_pump_operation_enabled":
+        return dhw_charging_field_supported(coordinator, description.field)
 
     if description.component in {"rk1", "rk2", "rk3"}:
         index = int(description.component[-1])

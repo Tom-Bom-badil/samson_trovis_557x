@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
 from homeassistant.core import HomeAssistant
@@ -16,6 +16,7 @@ from trovis_modbus.metadata import BooleanMetadata
 from . import (
     TrovisEntity,
     component_supports_datapoint,
+    dhw_charging_field_supported,
     require_boolean_metadata,
     rk1_to_rk3_indices,
 )
@@ -167,17 +168,14 @@ _RK4: tuple[TrovisSwitchDescription, ...] = (
         translation_key="disinfection_enabled",
         translation_placeholders={"component": "Rk4"},
     ),
-    # ToDo - this looks like a redundant function ??? CL1831 ./. CO4-F07 + CL407
-    # this is CL1831:
-    # _switch(
-    #     "rk4",
-    #     "intermediate_heating_operation",
-    #     "Rk4 intermediate heating operation",
-    #     key="rk4_intermediate_heating_operation",
-    #     translation_key="intermediate_heating_operation",
-    #     translation_placeholders={"component": "Rk4"},
-    # ),
-    # this is CO4-F07 + CL407:
+    _switch(
+        "rk4",
+        "circulation_during_charging",
+        "Rk4 circulation during storage charging",
+        key="rk4_circulation_during_charging",
+        translation_key="circulation_during_charging",
+        translation_placeholders={"component": "Rk4"},
+    ),
     _switch(
         "rk4",
         "intermediate_heating_function_enabled",
@@ -213,6 +211,24 @@ _RK4: tuple[TrovisSwitchDescription, ...] = (
 )
 
 
+def _rk4_switch_descriptions(
+    coordinator: TrovisCoordinator,
+) -> tuple[TrovisSwitchDescription, ...]:
+    """Bind the existing F07 switch to the library-selected field only."""
+    field = getattr(coordinator.device, "intermediate_heating_field", None)
+    if (
+        not coordinator.device.intermediate_heating_available
+        or field != "intermediate_heating_operation"
+    ):
+        return _RK4
+    return tuple(
+        replace(desc, field=field)
+        if desc.field == "intermediate_heating_function_enabled"
+        else desc
+        for desc in _RK4
+    )
+
+
 def _switch_description_supported(
     coordinator: TrovisCoordinator,
     description: TrovisSwitchDescription,
@@ -230,11 +246,11 @@ def _switch_description_supported(
         # OFF write would otherwise expose an invalid two-point configuration.
         return coordinator.device.two_point_control_parameters_available(index)
 
-    if (
-        description.component == "rk4"
-        and description.field == "intermediate_heating_function_enabled"
-    ):
-        return coordinator.device.intermediate_heating_available
+    if description.key in {
+        "rk4_intermediate_heating_function_enabled",
+        "rk4_circulation_during_charging",
+    }:
+        return dhw_charging_field_supported(coordinator, description.field)
 
     if description.component not in {"rk1", "rk2", "rk3"}:
         return True
@@ -272,7 +288,7 @@ async def async_setup_entry(
         descriptions.extend(_rk_switch_descriptions(index))
 
     if coordinator.device.has_rk4:
-        descriptions.extend(_RK4)
+        descriptions.extend(_rk4_switch_descriptions(coordinator))
     entities.extend(
         TrovisSwitch(coordinator, description)
         for description in descriptions
