@@ -38,6 +38,7 @@ def weekly(monkeypatch):
 def device():
     return SimpleNamespace(
         firmware_reference=233,
+        info=SimpleNamespace(model_code=5573, firmware_version="2.33", system_code=2.1),
         weekly_program_keys=("rk1", "dhw", "zp"),
         async_read_weekly_program=AsyncMock(),
     )
@@ -216,6 +217,7 @@ def editor(sensor_class, device, weekly):
     device.writing_enabled = True
     device.async_write_weekly_program_day = AsyncMock()
     programs = weekly.WeeklyPrograms(device, True)
+    programs.writer = Mock(return_value=AsyncMock())
     programs.values["zp"] = SimpleNamespace(
         hours=1.25, days={"monday": ["06:00-07:15"]}
     )
@@ -226,6 +228,7 @@ def editor(sensor_class, device, weekly):
         device=device,
         weekly_programs=programs,
         access_code=123,
+        _scan_unloading=False,
         config_entry=entry,
         async_modbus_write_guard=nullcontext,
         async_set_updated_data=Mock(),
@@ -245,7 +248,13 @@ def test_edit_publishes_without_postponing_normal_polls(editor, device, unchange
     windows = new.days["monday"]
     asyncio.run(editor.async_set_weekly_program_day("monday", windows, ["06:00-07:15"]))
     write.assert_awaited_once_with(
-        "zp", "monday", windows, expected=original, access_code=123
+        "zp",
+        "monday",
+        windows,
+        expected=original,
+        access_code=123,
+        check_ready=coordinator.weekly_programs.writer.call_args.args[0],
+        write_once=coordinator.weekly_programs.writer.return_value,
     )
     assert editor.native_value == new.hours
     assert editor.extra_state_attributes == new.days
@@ -258,6 +267,8 @@ def test_edit_publishes_without_postponing_normal_polls(editor, device, unchange
     "change",
     [
         lambda e: setattr(e, "enabled", False),
+        lambda e: setattr(e.coordinator.weekly_programs, "writer", None),
+        lambda e: setattr(e.coordinator, "_scan_unloading", True),
         lambda e: setattr(e.coordinator.config_entry, "state", "unloading"),
         lambda e: setattr(e.coordinator.config_entry, "disabled_by", "user"),
         lambda e: e.coordinator.config_entry.options.clear(),
@@ -284,9 +295,7 @@ def test_recheck_while_waiting_for_write_lock(editor, device, change):
     device.async_read_weekly_program.assert_not_awaited()
 
 
-@pytest.mark.parametrize(
-    "error", [TimeoutError, RuntimeError, ValueError, PermissionError]
-)
+@pytest.mark.parametrize("error", [TimeoutError, ValueError, PermissionError])
 @pytest.mark.parametrize("read_fails", [False, True])
 def test_failed_edit_reads_only_that_program_under_lock(
     editor, device, error, read_fails
@@ -317,7 +326,8 @@ def test_failed_edit_reads_only_that_program_under_lock(
     if read_fails:
         assert not editor.available and programs.due
     else:
-        assert editor.native_value == 3 and not programs.due
+        assert editor.native_value == 3
+        assert not programs.due
     coordinator.async_update_listeners.assert_called_once_with()
 
 
@@ -457,3 +467,184 @@ def test_weekly_service_contract():
     for language in ("en", "de"):
         strings = json.loads((COMPONENT / f"translations/{language}.json").read_text())
         assert strings["services"][name]["fields"].keys() == fields
+
+
+@pytest.mark.parametrize("unload", [False, True])
+def test_revocation_during_weekly_edit_prevents_dispatch(editor, device, unload):
+    async def preflight(*args, **kwargs):
+        if unload:
+            editor.coordinator._scan_unloading = True
+        else:
+            # HA can revoke access even when the previous library still says ON.
+            editor.coordinator.writing_enabled = False
+        kwargs["check_ready"]()
+        await kwargs["write_once"](2999, [0] * 6)
+
+    device.async_write_weekly_program_day.side_effect = preflight
+    with pytest.raises(ActionError):
+        asyncio.run(editor.async_set_weekly_program_day("monday", [], ["06:00-07:15"]))
+    editor.coordinator.weekly_programs.writer.return_value.assert_not_awaited()
+
+
+def test_legacy_weekly_api_remains_read_only(weekly, device):
+    device.async_write_weekly_program_day = (
+        lambda key, day, windows, expected, access_code: None
+    )
+    programs = weekly.WeeklyPrograms(device, True)
+    assert programs.enabled and not programs.supports_write_once
+    device.async_write_weekly_program_day = lambda *args, check_ready, write_once: None
+    assert programs.supports_write_once
+
+
+def test_unload_drains_the_weekly_write_lock_and_refuses_queued_writes():
+    module = ast.parse((COMPONENT / "coordinator.py").read_text())
+    methods = [
+        method
+        for method in ast.walk(module)
+        if isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and method.name
+        in {
+            "_revoke_device_writing",
+            "async_stop_scan_for_unload",
+            "async_modbus_write_guard",
+            "_async_bus_guard",
+            "writing_enabled",
+        }
+    ]
+    env = dict(
+        asyncio=asyncio,
+        asynccontextmanager=asynccontextmanager,
+        HomeAssistantError=RuntimeError,
+    )
+    source = "from __future__ import annotations\n" + ast.unparse(
+        ast.Module(body=methods, type_ignores=[])
+    )
+    exec(source, env)
+    coordinator = type("Coordinator", (), {m.name: env[m.name] for m in methods})()
+    coordinator.device = SimpleNamespace(
+        revoke_local_writing=Mock(), writing_enabled=True
+    )
+    coordinator.async_update_listeners = Mock()
+    coordinator._scan_active = coordinator._scan_unloading = False
+    coordinator._write_generation = coordinator._granted_generation = 1
+    coordinator._scan_task = None
+    coordinator._modbus_lock = asyncio.Lock()
+
+    async def queued_write():
+        async with coordinator.async_modbus_write_guard():
+            pytest.fail("A queued write must never run during unload")
+
+    async def run():
+        async with coordinator._modbus_lock:
+            pending = asyncio.create_task(queued_write())
+            await asyncio.sleep(0)
+            unload = asyncio.create_task(coordinator.async_stop_scan_for_unload())
+            await asyncio.sleep(0)
+            assert not unload.done()
+            coordinator.device.revoke_local_writing.assert_called_once()
+        with pytest.raises(RuntimeError):
+            await pending
+        assert await unload is True
+        with pytest.raises(RuntimeError):
+            await queued_write()
+
+    asyncio.run(run())
+
+
+def test_transient_timeout_recovers_without_waiting_an_hour(
+    weekly, device, monkeypatch
+):
+    now = 100
+    monkeypatch.setattr(weekly, "monotonic", lambda: now)
+    programs = weekly.WeeklyPrograms(device, True)
+    read = device.async_read_weekly_program
+    read.side_effect = ["rk1", "dhw", "zp", TimeoutError(), "rk1", "dhw", "zp"]
+    asyncio.run(programs.async_refresh())
+    now += 3600
+    asyncio.run(programs.async_refresh())
+    assert not programs.values and not programs.due
+    now += 60
+    asyncio.run(programs.async_refresh())
+    assert tuple(programs.values) == device.weekly_program_keys
+    assert programs._next_read == now + 3600
+
+
+@pytest.mark.parametrize("applied", [True, False])
+def test_unverified_week_is_locked_until_read_on_next_poll(editor, device, applied):
+    programs = editor.coordinator.weekly_programs
+    programs._next_read = float("inf")
+    old = programs.values["zp"]
+    programs.values["dhw"] = old
+    other = type(editor)(editor.coordinator, "dhw")
+    changed = SimpleNamespace(hours=0, days={"monday": []})
+    write = device.async_write_weekly_program_day
+    write.side_effect = [RuntimeError("unverified"), changed]
+    with pytest.raises(ActionError):
+        asyncio.run(editor.async_set_weekly_program_day("monday", [], ["06:00-07:15"]))
+    assert not editor.available and editor.extra_state_attributes == {}
+    assert programs.due and other.available
+    with pytest.raises(ActionError):
+        asyncio.run(editor.async_set_weekly_program_day("monday", [], ["06:00-07:15"]))
+    write.assert_awaited_once()
+    device.async_read_weekly_program.assert_not_awaited()
+
+    asyncio.run(other.async_set_weekly_program_day("monday", [], ["06:00-07:15"]))
+    assert other.native_value == 0
+    device.async_read_weekly_program.side_effect = [
+        object(),
+        changed,
+        changed if applied else old,
+    ]
+    asyncio.run(programs.async_refresh())
+    assert editor.available
+    assert editor.native_value == (0 if applied else 1.25)
+    assert write.await_count == 2
+
+
+def test_identity_change_clears_rejections_and_rejects_queued_edit(editor, device):
+    programs = editor.coordinator.weekly_programs
+    old = programs.values["zp"]
+    device.async_read_weekly_program.return_value = old
+    asyncio.run(programs.async_refresh())
+    programs._rejected.add("dhw")
+
+    @asynccontextmanager
+    async def guard():
+        device.info.system_code = 2.2
+        assert not editor.available
+        assert programs.due
+        await programs.async_refresh()
+        assert "dhw" in programs.values
+        assert editor.available
+        yield
+
+    editor.coordinator.async_modbus_write_guard = guard
+    with pytest.raises(ActionError):
+        asyncio.run(editor.async_set_weekly_program_day("monday", [], ["06:00-07:15"]))
+    device.async_write_weekly_program_day.assert_not_awaited()
+
+
+def test_add_new_programs_once_when_keys_change(editor, device, sensor_class):
+    module = ast.parse((COMPONENT / "sensor.py").read_text())
+    function = next(
+        node
+        for node in module.body
+        if isinstance(node, ast.FunctionDef) and node.name == "_setup_weekly_sensors"
+    )
+    env = dict(TrovisWeeklyProgramSensor=sensor_class, callback=lambda fn: fn)
+    exec("from __future__ import annotations\n" + ast.unparse(function), env)
+    coordinator = editor.coordinator
+    entry = coordinator.config_entry
+    coordinator.async_add_listener = Mock()
+    entry.async_on_unload = Mock()
+    device.weekly_program_keys = ("rk1",)
+    entities = []
+    env["_setup_weekly_sensors"](entry, entities.extend)
+    refresh = coordinator.async_add_listener.call_args.args[0]
+    for keys in [("rk1", "dhw", "zp"), (), ("rk1", "dhw", "zp")]:
+        device.weekly_program_keys = keys
+        refresh()
+    assert [entity._key for entity in entities] == ["rk1", "dhw", "zp"]
+    entry.async_on_unload.assert_called_once_with(
+        coordinator.async_add_listener.return_value
+    )

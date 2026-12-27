@@ -51,7 +51,7 @@
   "options": {
     "step": {
       "init": {
-        "title": "Abfrageintervall und Modbus-Timing",
+        "title": "Abfrage, Modbus und Schreibzugriff",
         "description": "Zeitangaben in Sekunden. Die Modbus-Einstellungen gelten auch für den Sniffer. Ändere die Standardwerte nur bei Bedarf.",
         "data": {
           "read_weekly_programs": "Wochenprogramme auslesen",
@@ -901,6 +901,9 @@
     }
   },
   "exceptions": {
+    "not_simulation_entity": {
+      "message": "Die Entity {entity_id} ist kein TROVIS-Heizkurven-Simulationshelper."
+    },
     "weekly_program_target": {
       "message": "Wähle genau einen Wochenprogramm-Sensor über seine Entitäts-ID aus."
     },
@@ -909,6 +912,9 @@
     },
     "weekly_program_unavailable": {
       "message": "Prüfe, ob das Auslesen aktiviert ist, der Sensor verfügbar ist und die installierte Bibliothek trovis-modbus das Ändern von Wochenprogrammen unterstützt."
+    },
+    "weekly_program_read_only": {
+      "message": "Dieser Treiber oder diese Bibliothek unterstützt keinen sicheren einmaligen Schreibversuch. Wochenprogramme können nur ausgelesen werden."
     },
     "weekly_program_locked": {
       "message": "Aktiviere vor dem Ändern des Zeitplans den Schalter für den Schreibzugriff."
@@ -921,9 +927,6 @@
     },
     "weekly_program_unconfirmed": {
       "message": "Die Änderung ließ sich nicht verifizieren. Prüfe vor einem erneuten Versuch den Zeitplan am Regler."
-    },
-    "not_simulation_entity": {
-      "message": "Die Entity {entity_id} ist kein TROVIS-Heizkurven-Simulationshelper."
     },
     "simulation_field_not_available": {
       "message": "Der Parameter {field} ist für die Regelungsart {mode} bei {entity_id} nicht verfügbar."

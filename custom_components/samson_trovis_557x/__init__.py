@@ -775,6 +775,7 @@ async def async_setup_entry(
 
     # Timing imports the library; defer until the local developer override ran.
     from .timing import modbus_timing, polling_interval
+    from .weekly_transport import weekly_writer
 
     if not hasattr(Trovis557x, "async_read_system_code"):
         raise ConfigEntryNotReady(
@@ -794,10 +795,8 @@ async def async_setup_entry(
         timing = modbus_timing(entry.options)
         interval = polling_interval(entry.options)
         params = create_modbus_params(settings)
-        unit = with_read_retries(
-            async_get_unit(hass, entry, params, unit_id),
-            entry.title,
-        )
+        core_unit = async_get_unit(hass, entry, params, unit_id)
+        unit = with_read_retries(core_unit, entry.title)
     except (KeyError, TypeError, ValueError, OverflowError) as err:
         raise ConfigEntryNotReady(
             "The TROVIS config entry does not contain valid "
@@ -862,6 +861,11 @@ async def async_setup_entry(
         developer_mode=DEVELOPER_MODE,
     )
 
+    if coordinator.weekly_programs.supports_write_once:
+        coordinator.weekly_programs.writer = await hass.async_add_executor_job(
+            weekly_writer, core_unit
+        )
+
     # old (failing at 5573-1):
     # await coordinator.async_config_entry_first_refresh()
     # new:
@@ -907,7 +911,8 @@ async def async_unload_entry(
     entry: ConfigEntry[TrovisCoordinator],
 ) -> bool:
     """Unload a Trovis 557x config entry."""
-    await entry.runtime_data.async_stop_scan_for_unload()
+    if not await entry.runtime_data.async_stop_scan_for_unload():
+        return False
     return await hass.config_entries.async_unload_platforms(
         entry,
         PLATFORMS,

@@ -45,14 +45,22 @@ With a compatible `trovis-modbus` version and firmware newer than 1.85,
 for available heating circuits, domestic hot water and circulation.
 The option is off by default. When enabled, the integration reads the
 [weekly programs](https://github.com/Tom-Bom-badil/samson_trovis_557x/wiki/Zeitsteuerungsprogramme)
-hourly and when the set of available programs changes.
+hourly and when the controller profile or available programs change.
+New programs get sensors automatically. A temporary read error triggers a
+retry on the first regular poll after one minute.
 Each sensor shows scheduled hours per week. Its
 `monday` through `sunday` attributes list local time windows such as
 `06:00-22:00`. Overrides and holidays may change actual operating times.
 
 #### Replace one day
 
-With a library version that supports editing, select one weekly program
+Editing requires the library's single-attempt writer support. Core's default
+driver retries a busy response. For `modbus-connection` 4.12.8 with
+`tmodbus` 1.1.0, the integration disables these retries for the six-register
+day write only. Other driver versions remain read-only for weekly programs.
+This does not change the controller's write-access handshakes or other clients.
+
+Select one weekly program
 sensor by entity ID and enable the controller's **Write access** switch.
 The action replaces all windows for one weekday. Copy the day's current
 attribute into `expected` and provide the complete new list in `windows`.
@@ -72,9 +80,10 @@ data:
 
 The action fails if the sensor is missing or unavailable, or if the
 controller's week no longer matches the sensor snapshot. After an edit,
-check the sensor and turn write access off. If verification fails, the
-integration tries to read the affected week again. Check the controller
-before retrying an unconfirmed change.
+check the sensor and turn write access off. If the library cannot verify
+a day write, only that schedule becomes unavailable. Editing resumes when
+a regular poll successfully reads it again. Check the controller before
+retrying an unconfirmed change.
 
 ## 👉 Supported controllers
 

@@ -287,6 +287,11 @@ class TrovisWriteAccessSwitch(TrovisEntity, SwitchEntity):
 
     _attr_icon = "mdi:pencil-lock"
 
+    @property
+    def available(self) -> bool:
+        """Keep the switch unavailable while the entry drains active writes."""
+        return not self.coordinator._scan_unloading and super().available
+
     def __init__(self, coordinator: TrovisCoordinator) -> None:
         super().__init__(
             coordinator,

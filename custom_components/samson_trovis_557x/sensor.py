@@ -852,6 +852,32 @@ def _remote_input_unit(
     return ha_unit_from_number(device.sensor_number_metadata(description.field))
 
 
+def _setup_weekly_sensors(
+    entry: TrovisConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+) -> None:
+    """Discover new slots while reusing existing sensors if a slot returns."""
+    coordinator = entry.runtime_data
+    programs = coordinator.weekly_programs
+    if not programs.enabled:
+        return
+    seen: set[str] = set()
+
+    @callback
+    def add_new_programs() -> None:
+        if coordinator._scan_unloading:
+            return
+        new = [key for key in programs.keys if key not in seen]
+        if new:
+            seen.update(new)
+            async_add_entities(
+                [TrovisWeeklyProgramSensor(coordinator, key) for key in new]
+            )
+
+    add_new_programs()
+    entry.async_on_unload(coordinator.async_add_listener(add_new_programs))
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: TrovisConfigEntry,
@@ -920,12 +946,9 @@ async def async_setup_entry(
     )
     if device.has_rk4:
         entities.append(TrovisDomesticHotWaterSimulationSensor(coordinator))
-    entities.extend(
-        TrovisWeeklyProgramSensor(coordinator, key)
-        for key in coordinator.weekly_programs.keys
-    )
     entities.append(TrovisModbusAddressScanSensor(coordinator))
     async_add_entities(entities)
+    _setup_weekly_sensors(entry, async_add_entities)
     entry.async_on_unload(statistics_manager.stop)
     statistics_manager.start()
 
@@ -1229,12 +1252,14 @@ class TrovisWeeklyProgramSensor(TrovisEntity, SensorEntity):
         device = coordinator.device
         programs = coordinator.weekly_programs
         week = programs.values.get(self._key)
+        identity = programs.identity
 
         def check_ready() -> None:
             entry = coordinator.config_entry
             if (
                 not self.enabled
                 or not self.available
+                or coordinator._scan_unloading
                 or entry.state != ConfigEntryState.LOADED
                 or entry.disabled_by is not None
                 or entry.runtime_data is not coordinator
@@ -1245,12 +1270,21 @@ class TrovisWeeklyProgramSensor(TrovisEntity, SensorEntity):
                     translation_domain=DOMAIN,
                     translation_key="weekly_program_unavailable",
                 )
-            if device.writing_enabled is not True:
+            if programs.writer is None:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="weekly_program_read_only",
+                )
+            if (
+                device.writing_enabled is not True
+                or getattr(coordinator, "writing_enabled", True) is not True
+            ):
                 raise ServiceValidationError(
                     translation_domain=DOMAIN, translation_key="weekly_program_locked"
                 )
             if (
                 week is None
+                or programs.identity != identity
                 or week.days.get(day) != expected
                 or programs.values.get(self._key) != week
             ):
@@ -1268,6 +1302,8 @@ class TrovisWeeklyProgramSensor(TrovisEntity, SensorEntity):
                     windows,
                     expected=week,
                     access_code=coordinator.access_code,
+                    check_ready=check_ready,
+                    write_once=programs.writer(check_ready),
                 )
             except asyncio.CancelledError:
                 programs.invalidate(self._key)
@@ -1281,9 +1317,13 @@ class TrovisWeeklyProgramSensor(TrovisEntity, SensorEntity):
                 TrovisWriteAccessError,
                 TrovisWriteVerificationError,
             ) as err:
-                # The controller might have applied an unacknowledged write.
                 try:
-                    await programs.async_reload(self._key)
+                    if isinstance(err, TrovisWriteVerificationError):
+                        # A pending FC16 can still change this week. Keep it
+                        # unavailable until the next regular poll reads it.
+                        programs.invalidate(self._key)
+                    else:
+                        await programs.async_reload(self._key)
                 finally:
                     coordinator.async_update_listeners()
                 if isinstance(err, ValueError):
