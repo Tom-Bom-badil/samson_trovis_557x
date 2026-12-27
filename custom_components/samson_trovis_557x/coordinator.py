@@ -85,6 +85,12 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
         self.scan_report: str | None = None
         self.scan_timestamp: str | None = None
         self.scan_requests = 0
+        from .const import CONF_READ_WEEKLY_PROGRAMS
+        from .weekly_programs import WeeklyPrograms
+
+        self.weekly_programs = WeeklyPrograms(
+            device, entry.options.get(CONF_READ_WEEKLY_PROGRAMS, False)
+        )
 
         if developer_mode:
             _DEV_LOGGER.setLevel(logging.INFO)
@@ -123,14 +129,12 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
     @asynccontextmanager
     async def async_modbus_write_guard(self) -> AsyncIterator[None]:
         """Never allow HA-originated Modbus writes to overlap a scan/poll."""
-        if self._scan_active:
-            raise HomeAssistantError(
-                "TROVIS datapoint scan is running; writing is paused"
-            )
+        if self._scan_active or self._scan_unloading:
+            raise HomeAssistantError("TROVIS writes are paused during a scan or unload")
         async with self._modbus_lock:
-            if self._scan_active:
+            if self._scan_active or self._scan_unloading:
                 raise HomeAssistantError(
-                    "TROVIS datapoint scan is running; writing is paused"
+                    "TROVIS writes are paused during a scan or unload"
                 )
             yield
 
@@ -260,36 +264,49 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
             finally:
                 self._scan_task = None
 
-    async def async_stop_scan_for_unload(self) -> None:
-        """Cancel and await scan cleanup before unloading the config entry."""
+    def _revoke_device_writing(self) -> None:
+        """Synchronously drop the device grant when supported by the library."""
+        revoke = getattr(self.device, "revoke_local_writing", None)
+        if callable(revoke):
+            revoke()
+        self.async_update_listeners()
+
+    async def async_stop_scan_for_unload(self) -> bool:
+        """Reject new work, revoke permission and drain the shared bus."""
         self._scan_unloading = True
+        self._revoke_device_writing()
         task = self._scan_task
-        if task is not None and not task.done():
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+        try:
+            async with asyncio.timeout(15.0):
+                if task is not None and not task.done():
+                    task.cancel()
+                    # Do not let a scan suppress cancellation of the unload.
+                    await asyncio.wait({task})
+                async with self._modbus_lock:
+                    return True
+        except TimeoutError:
+            _LOGGER.warning("Timed out draining the TROVIS bus for unload")
+            return False
 
     async def _async_update_data(self) -> Trovis557x:
         """Refresh all TROVIS data."""
         started = monotonic()
 
-        if self._scan_active:
+        if self._scan_active or self._scan_unloading:
             # A scheduled/manual refresh can still arrive during the pause.
             # Keep the last known values without touching the Modbus unit.
             return self.device
         try:
             async with self._modbus_lock:
-                if self._scan_active:
+                if self._scan_active or self._scan_unloading:
                     return self.device
                 await self.device.async_update()
         except ModbusError as err:
             # Auto-exclusion confirmation also performs Modbus reads. It must
             # finish before a scan takes ownership of the consumer-local unit.
-            if not self._scan_active:
+            if not self._scan_active and not self._scan_unloading:
                 async with self._modbus_lock:
-                    if not self._scan_active:
+                    if not self._scan_active and not self._scan_unloading:
                         await self._async_diagnose_illegal_address(err)
             if self._developer_mode:
                 _DEV_LOGGER.info(
@@ -299,6 +316,11 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
                 )
 
             raise UpdateFailed(f"Error communicating with Trovis: {err}") from err
+
+        if self.weekly_programs.due:
+            async with self._modbus_lock:
+                if not self._scan_active and not self._scan_unloading:
+                    await self.weekly_programs.async_refresh()
 
         if self._developer_mode:
             _DEV_LOGGER.info(

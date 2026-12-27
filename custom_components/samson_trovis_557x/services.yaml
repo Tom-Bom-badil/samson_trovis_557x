@@ -54,3 +54,38 @@ reset_simulation:
     entity:
       domain: sensor
       integration: samson_trovis_557x
+set_weekly_program_day:
+  target:
+    entity:
+      domain: sensor
+      integration: samson_trovis_557x
+      device_class: duration
+  fields:
+    day:
+      required: true
+      selector:
+        select:
+          options:
+            - monday
+            - tuesday
+            - wednesday
+            - thursday
+            - friday
+            - saturday
+            - sunday
+    windows:
+      required: true
+      example: ["06:00-22:00"]
+      selector:
+        text:
+          multiple: true
+    expected:
+      required: true
+      example: ["06:00-08:00", "16:00-22:00"]
+      selector:
+        text:
+          multiple: true
+    confirm:
+      required: true
+      selector:
+        boolean:

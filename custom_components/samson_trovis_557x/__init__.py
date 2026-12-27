@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 import voluptuous as vol
 from homeassistant.components.modbus import async_get_unit
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform, UnitOfTemperature
+from homeassistant.const import ATTR_ENTITY_ID, Platform, UnitOfTemperature
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import (
     ConfigEntryNotReady,
@@ -19,6 +19,7 @@ from homeassistant.exceptions import (
 from homeassistant.helpers import (
     config_validation as cv,
     device_registry as dr,
+    entity_platform,
     service,
 )
 from homeassistant.helpers.entity import DeviceInfo, async_generate_entity_id
@@ -76,6 +77,16 @@ if TYPE_CHECKING:
 
 SERVICE_SET_SIMULATION_VALUE = "set_simulation_value"
 SERVICE_RESET_SIMULATION = "reset_simulation"
+SERVICE_SET_WEEKLY_PROGRAM_DAY = "set_weekly_program_day"
+WEEKDAYS = (
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+)
 ATTR_SIMULATION_FIELD = "field"
 ATTR_SIMULATION_VALUE = "value"
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -631,6 +642,49 @@ async def _async_reset_simulation(
     await entity.async_reset_simulation()
 
 
+async def _async_set_weekly_program_day(call: ServiceCall) -> None:
+    """Require one explicit weekly sensor and a confirmed edit."""
+    from .sensor import TrovisWeeklyProgramSensor
+
+    data = dict(call.data)
+    targets = data.get(ATTR_ENTITY_ID)
+    if (
+        set(data) != {ATTR_ENTITY_ID, "day", "windows", "expected", "confirm"}
+        or not isinstance(targets, list)
+        or len(targets) != 1
+    ):
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="weekly_program_target"
+        )
+    if data.pop("confirm") is not True:
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="weekly_program_confirm"
+        )
+
+    target = targets[0]
+    entities = {}
+    for platform in entity_platform.async_get_platforms(call.hass, DOMAIN):
+        sensor = platform.entities.get(target)
+        if isinstance(sensor, TrovisWeeklyProgramSensor):
+            entities[target] = sensor
+            break
+    # Keep Core's entity permissions and context. Request a response internally
+    # so a missing or unavailable entity raises instead of silently doing nothing.
+    await service.entity_service_call(
+        call.hass,
+        entities,
+        "async_set_weekly_program_day",
+        ServiceCall(
+            hass=call.hass,
+            domain=call.domain,
+            service=call.service,
+            data=data,
+            context=call.context,
+            return_response=True,
+        ),
+    )
+
+
 async def async_setup(
     hass: HomeAssistant,
     _config: Mapping[str, Any],
@@ -654,6 +708,19 @@ async def async_setup(
         entity_domain="sensor",
         schema=None,
         func=_async_reset_simulation,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SET_WEEKLY_PROGRAM_DAY,
+        _async_set_weekly_program_day,
+        schema=cv.make_entity_service_schema(
+            {
+                vol.Required("day"): vol.In(WEEKDAYS),
+                vol.Required("windows"): [str],
+                vol.Required("expected"): [str],
+                vol.Required("confirm"): bool,
+            }
+        ),
     )
     return True
 
@@ -708,6 +775,7 @@ async def async_setup_entry(
 
     # Timing imports the library; defer until the local developer override ran.
     from .timing import modbus_timing, polling_interval
+    from .weekly_transport import weekly_writer
 
     if not hasattr(Trovis557x, "async_read_system_code"):
         raise ConfigEntryNotReady(
@@ -727,10 +795,8 @@ async def async_setup_entry(
         timing = modbus_timing(entry.options)
         interval = polling_interval(entry.options)
         params = create_modbus_params(settings)
-        unit = with_read_retries(
-            async_get_unit(hass, entry, params, unit_id),
-            entry.title,
-        )
+        core_unit = async_get_unit(hass, entry, params, unit_id)
+        unit = with_read_retries(core_unit, entry.title)
     except (KeyError, TypeError, ValueError, OverflowError) as err:
         raise ConfigEntryNotReady(
             "The TROVIS config entry does not contain valid "
@@ -795,6 +861,11 @@ async def async_setup_entry(
         developer_mode=DEVELOPER_MODE,
     )
 
+    if coordinator.weekly_programs.supports_write_once:
+        coordinator.weekly_programs.writer = await hass.async_add_executor_job(
+            weekly_writer, core_unit
+        )
+
     # old (failing at 5573-1):
     # await coordinator.async_config_entry_first_refresh()
     # new:
@@ -840,7 +911,8 @@ async def async_unload_entry(
     entry: ConfigEntry[TrovisCoordinator],
 ) -> bool:
     """Unload a Trovis 557x config entry."""
-    await entry.runtime_data.async_stop_scan_for_unload()
+    if not await entry.runtime_data.async_stop_scan_for_unload():
+        return False
     return await hass.config_entries.async_unload_platforms(
         entry,
         PLATFORMS,

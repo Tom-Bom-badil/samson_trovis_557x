@@ -56,6 +56,7 @@ class _Device:
 class _Coordinator:
     def __init__(self):
         self.device = _Device()
+        self.weekly_programs = SimpleNamespace(enabled=False)
         self.last_update_success = False
         self.scan_active = False
         self.listeners = []
@@ -138,6 +139,7 @@ def sensor_code():
         "_uses_physical_sensor_statistics",
         "_is_remote_input",
         "_remote_input_unit",
+        "_setup_weekly_sensors",
         "async_setup_entry",
     }
     nodes = [

@@ -51,15 +51,17 @@
   "options": {
     "step": {
       "init": {
-        "title": "Abfrageintervall und Modbus-Timing",
-        "description": "Alle Werte werden in Sekunden angegeben. Die Modbus-Einstellungen gelten auch für den Sniffer. Ändere die Standardwerte nur bei Bedarf.",
+        "title": "Abfrage, Modbus und Schreibzugriff",
+        "description": "Zeitangaben in Sekunden. Die Modbus-Einstellungen gelten auch für den Sniffer. Ändere die Standardwerte nur bei Bedarf.",
         "data": {
+          "read_weekly_programs": "Wochenprogramme auslesen",
           "scan_interval": "Abfrageintervall",
           "modbus_timeout": "Modbus-Timeout",
           "modbus_connect_delay": "Modbus-Verbindungsverzögerung",
           "modbus_message_spacing": "Modbus-Nachrichtenabstand"
         },
         "data_description": {
+          "read_weekly_programs": "Liest Wochenprogramme für Heizung, Warmwasser und Zirkulation stündlich. Änderungen erfordern zusätzlich Schreibzugriff und eine ausdrückliche Bestätigung. Experimentell und standardmäßig aus.",
           "scan_interval": "Wartezeit zwischen dem Ende einer Aktualisierung und dem Beginn der nächsten. Standard: 60 s.",
           "modbus_timeout": "Angeforderte Wartezeit auf eine Modbus-Antwort. Standard: 5 s.",
           "modbus_connect_delay": "Zusätzliche Wartezeit nach dem Verbindungsaufbau. Standard: 0 s.",
@@ -120,6 +122,21 @@
   },
   "entity": {
     "sensor": {
+      "rk1_weekly_program": {
+        "name": "Wochenprogramm Heizkreis 1"
+      },
+      "rk2_weekly_program": {
+        "name": "Wochenprogramm Heizkreis 2"
+      },
+      "rk3_weekly_program": {
+        "name": "Wochenprogramm Heizkreis 3"
+      },
+      "dhw_weekly_program": {
+        "name": "Wochenprogramm Warmwasser"
+      },
+      "zp_weekly_program": {
+        "name": "Wochenprogramm Zirkulation"
+      },
       "datapoint_scan": {
         "name": "ZZ - Sniffer Status"
       },
@@ -842,6 +859,28 @@
     }
   },
   "services": {
+    "set_weekly_program_day": {
+      "name": "Einen Tag im Wochenprogramm ändern",
+      "description": "Ersetzt alle Zeitfenster eines Tages am Regler. Wähle einen Wochenprogramm-Sensor aus und aktiviere vorab den Schreibzugriff.",
+      "fields": {
+        "day": {
+          "name": "Wochentag",
+          "description": "Wochentag in der Ortszeit des Reglers."
+        },
+        "windows": {
+          "name": "Neue Zeitfenster",
+          "description": "Bis zu drei getrennte Zeitfenster in zeitlicher Reihenfolge, etwa 06:00-08:00 und 16:00-22:00. Verwende 15-Minuten-Schritte. Eine leere Liste löscht alle Zeitfenster des Tages."
+        },
+        "expected": {
+          "name": "Aktuelle Zeitfenster",
+          "description": "Übernimm die Liste für diesen Tag aus den Sensorattributen. Verwende eine leere Liste für einen Tag ohne Zeitfenster."
+        },
+        "confirm": {
+          "name": "Änderung bestätigen",
+          "description": "Erlaube das Schreiben der neuen Zeitfenster für diesen Tag am Regler."
+        }
+      }
+    },
     "set_simulation_value": {
       "name": "Simulationswert setzen",
       "description": "Ändert einen lokalen Heizkreis-Simulationsparameter, ohne auf den Regler zu schreiben.",
@@ -864,6 +903,30 @@
   "exceptions": {
     "not_simulation_entity": {
       "message": "Die Entity {entity_id} ist kein TROVIS-Heizkurven-Simulationshelper."
+    },
+    "weekly_program_target": {
+      "message": "Wähle genau einen Wochenprogramm-Sensor über seine Entitäts-ID aus."
+    },
+    "weekly_program_confirm": {
+      "message": "Bestätige, dass du alle Zeitfenster dieses Tages ersetzen möchtest."
+    },
+    "weekly_program_unavailable": {
+      "message": "Prüfe, ob das Auslesen aktiviert ist, der Sensor verfügbar ist und die installierte Bibliothek trovis-modbus das Ändern von Wochenprogrammen unterstützt."
+    },
+    "weekly_program_read_only": {
+      "message": "Dieser Treiber oder diese Bibliothek unterstützt keinen sicheren einmaligen Schreibversuch. Wochenprogramme können nur ausgelesen werden."
+    },
+    "weekly_program_locked": {
+      "message": "Aktiviere vor dem Ändern des Zeitplans den Schalter für den Schreibzugriff."
+    },
+    "weekly_program_changed": {
+      "message": "Die erwarteten Zeitfenster stimmen nicht mehr überein. Prüfe vor der Änderung die aktuellen Sensorattribute."
+    },
+    "weekly_program_invalid": {
+      "message": "Prüfe das aktuelle Wochenprogramm und gib bis zu drei getrennte Zeitfenster in zeitlicher Reihenfolge und in 15-Minuten-Schritten ein."
+    },
+    "weekly_program_unconfirmed": {
+      "message": "Die Änderung ließ sich nicht verifizieren. Prüfe vor einem erneuten Versuch den Zeitplan am Regler."
     },
     "simulation_field_not_available": {
       "message": "Der Parameter {field} ist für die Regelungsart {mode} bei {entity_id} nicht verfügbar."

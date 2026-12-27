@@ -7,6 +7,7 @@ the same shared components and never own exclusive datapoints.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import time
 from enum import IntEnum
@@ -19,13 +20,18 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import MATCH_ALL, EntityCategory
+from homeassistant.const import MATCH_ALL, EntityCategory, UnitOfTime
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from modbus_connection import ModbusError
 from trovis_modbus import (
     OUTDOOR_TEMPERATURES,
     HeatingCircuitControlMode,
     MonthDay,
+    TrovisWriteAccessDisabledError,
+    TrovisWriteAccessError,
+    TrovisWriteVerificationError,
 )
 from trovis_modbus.metadata import EnumMetadata, NumberMetadata
 
@@ -37,6 +43,7 @@ from . import (
     require_number_metadata,
     rk1_to_rk3_indices,
 )
+from .const import CONF_READ_WEEKLY_PROGRAMS, DOMAIN
 from .coordinator import TrovisConfigEntry, TrovisCoordinator
 from .sensor_statistics import (
     STATISTIC_ATTRIBUTE_NAMES,
@@ -845,6 +852,32 @@ def _remote_input_unit(
     return ha_unit_from_number(device.sensor_number_metadata(description.field))
 
 
+def _setup_weekly_sensors(
+    entry: TrovisConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+) -> None:
+    """Discover new slots while reusing existing sensors if a slot returns."""
+    coordinator = entry.runtime_data
+    programs = coordinator.weekly_programs
+    if not programs.enabled:
+        return
+    seen: set[str] = set()
+
+    @callback
+    def add_new_programs() -> None:
+        if coordinator._scan_unloading:
+            return
+        new = [key for key in programs.keys if key not in seen]
+        if new:
+            seen.update(new)
+            async_add_entities(
+                [TrovisWeeklyProgramSensor(coordinator, key) for key in new]
+            )
+
+    add_new_programs()
+    entry.async_on_unload(coordinator.async_add_listener(add_new_programs))
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: TrovisConfigEntry,
@@ -915,6 +948,7 @@ async def async_setup_entry(
         entities.append(TrovisDomesticHotWaterSimulationSensor(coordinator))
     entities.append(TrovisModbusAddressScanSensor(coordinator))
     async_add_entities(entities)
+    _setup_weekly_sensors(entry, async_add_entities)
     entry.async_on_unload(statistics_manager.stop)
     statistics_manager.start()
 
@@ -1176,6 +1210,133 @@ class TrovisSensor(TrovisEntity, SensorEntity):
             return None
 
         return {"month": value.month, "day": value.day}
+
+
+class TrovisWeeklyProgramSensor(TrovisEntity, SensorEntity):
+    """Scheduled weekly hours, independent of actual operating state."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = SensorDeviceClass.DURATION
+    _attr_native_unit_of_measurement = UnitOfTime.HOURS
+    _attr_icon = "mdi:calendar-clock"
+    _unrecorded_attributes = frozenset({MATCH_ALL})
+
+    def __init__(self, coordinator: TrovisCoordinator, key: str) -> None:
+        super().__init__(coordinator, f"{key}_weekly_program", "controller", "sensor")
+        self._key = key
+
+    @property
+    def available(self) -> bool:
+        programs = self.coordinator.weekly_programs
+        return (
+            super().available
+            and self._key in programs.keys
+            and self._key in programs.values
+        )
+
+    @property
+    def native_value(self) -> float | None:
+        week = self.coordinator.weekly_programs.values.get(self._key)
+        return week.hours if week else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, list[str]]:
+        week = self.coordinator.weekly_programs.values.get(self._key)
+        return week.days if week else {}
+
+    async def async_set_weekly_program_day(
+        self, day: str, windows: list[str], expected: list[str]
+    ) -> None:
+        """Replace one day, retaining the displayed week as a precondition."""
+        coordinator = self.coordinator
+        device = coordinator.device
+        programs = coordinator.weekly_programs
+        week = programs.values.get(self._key)
+        identity = programs.identity
+
+        def check_ready() -> None:
+            entry = coordinator.config_entry
+            if (
+                not self.enabled
+                or not self.available
+                or coordinator._scan_unloading
+                or entry.state != ConfigEntryState.LOADED
+                or entry.disabled_by is not None
+                or entry.runtime_data is not coordinator
+                or entry.options.get(CONF_READ_WEEKLY_PROGRAMS) is not True
+                or not callable(getattr(device, "async_write_weekly_program_day", None))
+            ):
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="weekly_program_unavailable",
+                )
+            if programs.writer is None:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="weekly_program_read_only",
+                )
+            if (
+                device.writing_enabled is not True
+                or getattr(coordinator, "writing_enabled", True) is not True
+            ):
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="weekly_program_locked"
+                )
+            if (
+                week is None
+                or programs.identity != identity
+                or week.days.get(day) != expected
+                or programs.values.get(self._key) != week
+            ):
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="weekly_program_changed"
+                )
+
+        check_ready()
+        async with coordinator.async_modbus_write_guard():
+            check_ready()  # A poll or switch change may have won the lock.
+            try:
+                updated = await device.async_write_weekly_program_day(
+                    self._key,
+                    day,
+                    windows,
+                    expected=week,
+                    access_code=coordinator.access_code,
+                    check_ready=check_ready,
+                    write_once=programs.writer(check_ready),
+                )
+            except asyncio.CancelledError:
+                programs.invalidate(self._key)
+                coordinator.async_update_listeners()
+                raise
+            except (
+                ValueError,
+                ModbusError,
+                OSError,
+                TrovisWriteAccessDisabledError,
+                TrovisWriteAccessError,
+                TrovisWriteVerificationError,
+            ) as err:
+                try:
+                    if isinstance(err, TrovisWriteVerificationError):
+                        # A pending FC16 can still change this week. Keep it
+                        # unavailable until the next regular poll reads it.
+                        programs.invalidate(self._key)
+                    else:
+                        await programs.async_reload(self._key)
+                finally:
+                    coordinator.async_update_listeners()
+                if isinstance(err, ValueError):
+                    raise ServiceValidationError(
+                        translation_domain=DOMAIN,
+                        translation_key="weekly_program_invalid",
+                    ) from err
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="weekly_program_unconfirmed",
+                ) from err
+            programs.values[self._key] = updated
+        coordinator.async_update_listeners()
 
 
 class TrovisModbusAddressScanSensor(TrovisEntity, SensorEntity):

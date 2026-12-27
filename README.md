@@ -38,6 +38,53 @@ supported settings back to it.
 It is recommended to install the integration through HACS, restart Home Assistant and add
 **SAMSON TROVIS 557x** under **Settings → Devices & services → Add integration**. See the [Installation and Setup](https://github.com/Tom-Bom-badil/samson_trovis_557x/wiki/Installation-and-setup) section of the wiki for detailed instructions.
 
+### Optional weekly programs
+
+With a compatible `trovis-modbus` version and firmware newer than 1.85,
+**Configure → Read weekly programs** enables diagnostic sensors
+for available heating circuits, domestic hot water and circulation.
+The option is off by default. When enabled, the integration reads the
+[weekly programs](https://github.com/Tom-Bom-badil/samson_trovis_557x/wiki/Zeitsteuerungsprogramme)
+hourly and when the controller profile or available programs change.
+New programs get sensors automatically. A temporary read error triggers a
+retry on the first regular poll after one minute.
+Each sensor shows scheduled hours per week. Its
+`monday` through `sunday` attributes list local time windows such as
+`06:00-22:00`. Overrides and holidays may change actual operating times.
+
+#### Replace one day
+
+Editing requires the library's single-attempt writer support. Core's default
+driver retries a busy response. For `modbus-connection` 4.12.8 with
+`tmodbus` 1.1.0, the integration disables these retries for the six-register
+day write only. Other driver versions remain read-only for weekly programs.
+This does not change the controller's write-access handshakes or other clients.
+
+Select one weekly program
+sensor by entity ID and enable the controller's **Write access** switch.
+The action replaces all windows for one weekday. Copy the day's current
+attribute into `expected` and provide the complete new list in `windows`.
+Use up to three separate, ordered windows on a 15-minute grid. Use
+`24:00` only as an end time. An empty list (`[]`) clears the entire day.
+
+```yaml
+action: samson_trovis_557x.set_weekly_program_day
+target:
+  entity_id: sensor.example_rk1_weekly_program
+data:
+  day: monday
+  expected: ["06:00-22:00"]
+  windows: ["06:00-08:00", "16:00-22:00"]
+  confirm: true
+```
+
+The action fails if the sensor is missing or unavailable, or if the
+controller's week no longer matches the sensor snapshot. After an edit,
+check the sensor and turn write access off. If the library cannot verify
+a day write, only that schedule becomes unavailable. Editing resumes when
+a regular poll successfully reads it again. Check the controller before
+retrying an unconfirmed change.
+
 ## 👉 Supported controllers
 
 The following controllers are currently supported:
