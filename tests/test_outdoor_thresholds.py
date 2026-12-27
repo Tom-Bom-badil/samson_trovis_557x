@@ -27,6 +27,7 @@ def platform():
         "_rk_number_descriptions",
         "_description_supported",
         "TrovisNumber",
+        "async_setup_entry",
     }
     tree.body = [
         node
@@ -34,7 +35,7 @@ def platform():
         if (
             isinstance(node, ast.ImportFrom)
             and node.module == "__future__"
-            or isinstance(node, (ast.FunctionDef, ast.ClassDef))
+            or isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
             and node.name in keep
             or isinstance(node, ast.Assign)
         )
@@ -52,6 +53,7 @@ def platform():
 
     namespace = dict(
         metadata=metadata,
+        callback=lambda fn: fn,
         require_number_metadata=lambda component, field: metadata.number,
         require_datapoint_metadata=lambda component, field: metadata,
         TrovisNumberDescription=SimpleNamespace,
@@ -132,6 +134,51 @@ def test_whole_degree_threshold_preserves_read_and_service_precision(
     entity._async_write_datapoint = AsyncMock()
     asyncio.run(entity.async_set_native_value(target))
     entity._async_write_datapoint.assert_awaited_once_with(field, target)
+
+
+def test_threshold_appearing_after_mode_change_is_added_once(platform):
+    """A later F28 update can make the activation register available."""
+    added = []
+    listeners = []
+    cleanup = []
+    fields = set(FIELDS[:2])
+
+    def listen(callback):
+        listeners.append(callback)
+        return lambda: listeners.remove(callback)
+
+    device = SimpleNamespace(
+        rk1=set(FIELDS),
+        has_rk4=False,
+        has_buffer_tank_charging_parameters=False,
+        has_solar=False,
+        outdoor_threshold_field_available=fields.__contains__,
+    )
+    coordinator = SimpleNamespace(device=device, async_add_listener=listen)
+    entry = SimpleNamespace(runtime_data=coordinator, async_on_unload=cleanup.append)
+    scope = platform.async_setup_entry.__globals__
+    scope.update(
+        _CONTROLLER=(),
+        _HELPERS=(),
+        rk1_to_rk3_indices=lambda _: [1],
+        _control_parameter_number_descriptions=lambda _: (),
+        TrovisNumber=lambda c, d: d.field,
+    )
+    asyncio.run(platform.async_setup_entry(None, entry, added.extend))
+    assert added == list(FIELDS[:2])
+    coordinator._scan_unloading = True
+    fields.add(FIELDS[2])
+    for notify in list(listeners):
+        notify()
+    assert added == list(FIELDS[:2])
+    coordinator._scan_unloading = False
+    for _ in range(2):
+        for notify in list(listeners):
+            notify()
+    assert added == list(FIELDS)
+    for unsubscribe in cleanup:
+        unsubscribe()
+    assert not listeners
 
 
 def test_threshold_requires_writable_numeric_limits(platform):

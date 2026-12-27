@@ -514,6 +514,11 @@ class TrovisEntity(CoordinatorEntity["TrovisCoordinator"]):
             raise HomeAssistantError("Please enable writing for changes!")
         try:
             async with self.coordinator.async_modbus_write_guard():
+                # Access or field availability can change while waiting for a poll.
+                if not self.coordinator.device.writing_enabled:
+                    raise HomeAssistantError("Please enable writing for changes!")
+                if not self.available:
+                    raise HomeAssistantError("TROVIS data point is no longer available")
                 verified = await self._subsystem.async_write_datapoint(
                     field,
                     value,

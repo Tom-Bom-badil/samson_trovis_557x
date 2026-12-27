@@ -10,7 +10,7 @@ from homeassistant.components.number import (
     NumberEntityDescription,
     NumberMode,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -622,11 +622,35 @@ async def async_setup_entry(
     if coordinator.device.has_solar:
         descriptions.extend(_SOLAR)
 
-    async_add_entities(
-        TrovisNumber(coordinator, description)
-        for description in descriptions
-        if _description_supported(coordinator, description)
-    )
+    supported = [
+        desc for desc in descriptions if _description_supported(coordinator, desc)
+    ]
+    async_add_entities(TrovisNumber(coordinator, desc) for desc in supported)
+
+    # A mode change (e.g. F28) can make HR41038 a threshold after setup.
+    # Existing entities handle further changes through their availability.
+    pending = [
+        desc
+        for desc in descriptions
+        if desc.field in _RK1_OUTDOOR_THRESHOLDS and desc not in supported
+    ]
+    if pending and callable(
+        getattr(coordinator.device, "outdoor_threshold_field_available", None)
+    ):
+
+        @callback
+        def add_new_thresholds() -> None:
+            if coordinator._scan_unloading:
+                return
+            ready = [
+                desc for desc in pending if _description_supported(coordinator, desc)
+            ]
+            if ready:
+                for desc in ready:
+                    pending.remove(desc)
+                async_add_entities(TrovisNumber(coordinator, desc) for desc in ready)
+
+        entry.async_on_unload(coordinator.async_add_listener(add_new_thresholds))
 
     async_add_entities(
         TrovisNumber(coordinator, description) for description in _HELPERS
