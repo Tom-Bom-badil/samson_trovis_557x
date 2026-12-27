@@ -89,5 +89,8 @@ Pull requests, improvements and feedback in general are always appreciated! Plea
 <br/><br/>
 
 <p align="center">
-  <strong><em>♥️ Thank you for using this integration, and for your feedback! ♥️</em></strong>
+  <strong>
+    <b>♥️ Thank you for using this integration, and for your feedback! ♥️</b><br/>
+  </strong>
+  <sub>(If you like the integration, make sure to leave a ⭐, so others know it's useful.)</sub>
 </p>
