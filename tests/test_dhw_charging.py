@@ -163,9 +163,11 @@ def test_intermediate_heating_selects_one_address_with_stable_identity():
     assert not selected()
 
 
-@pytest.mark.parametrize("field", [PRIMARY, PARALLEL])
+@pytest.mark.parametrize(
+    "field", [PRIMARY, MIRROR, *FIELDS["switch"], *FIELDS["number"]]
+)
 def test_stale_field_blocks_queued_write(monkeypatch, field):
-    """Recheck the selected F07 address and F06 availability with the bus locked."""
+    """Recheck both F07 paths, F06 settings and F11 after waiting for the bus."""
     import asyncio
     import sys
     from contextlib import asynccontextmanager
@@ -204,9 +206,14 @@ def test_stale_field_blocks_queued_write(monkeypatch, field):
             TrovisWriteVerificationError=ValueError,
         ),
     )
+    numeric = field in FIELDS["number"]
     ns = dict(
         require_datapoint_metadata=lambda *_: SimpleNamespace(
-            writable=True, boolean=True
+            writable=True,
+            boolean=None if numeric else True,
+            number=SimpleNamespace(min_value=0, max_value=10, step=1)
+            if numeric
+            else None,
         ),
         CoordinatorEntity=Entity,
         HomeAssistantError=RuntimeError,
@@ -219,17 +226,17 @@ def test_stale_field_blocks_queued_write(monkeypatch, field):
     device = SimpleNamespace(
         rk4=SimpleNamespace(
             async_write_datapoint=AsyncMock(),
-            **{field: False},
+            **{field: 1 if numeric else False},
         ),
-        dhw_charging_field_available={PARALLEL}.__contains__,
-        intermediate_heating_field=PRIMARY,
+        dhw_charging_field_available={field}.__contains__,
+        intermediate_heating_field=MIRROR if field == MIRROR else PRIMARY,
         intermediate_heating_available=True,
         writing_enabled=True,
     )
 
     @asynccontextmanager
     async def guard():
-        device.intermediate_heating_field = MIRROR
+        device.intermediate_heating_field = PRIMARY if field == MIRROR else MIRROR
         device.dhw_charging_field_available = lambda f: False
         yield
 
@@ -241,6 +248,6 @@ def test_stale_field_blocks_queued_write(monkeypatch, field):
     )
     assert entity.available
     with pytest.raises(RuntimeError):
-        asyncio.run(entity._async_write_datapoint(field, True))
+        asyncio.run(entity._async_write_datapoint(field, 3 if numeric else True))
     assert not entity.available
     device.rk4.async_write_datapoint.assert_not_awaited()
