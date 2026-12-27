@@ -44,9 +44,10 @@ def _platform(name):
             and isinstance(n.value, ast.Dict)
             or isinstance(n, ast.AnnAssign)
             and n.target.id in {"_RK4", "_RK4_FIELDS"}
-            or isinstance(n, ast.FunctionDef)
+            or isinstance(n, (ast.FunctionDef, ast.ClassDef))
             and n.name
             in {
+                "TrovisNumber",
                 "_description_supported",
                 "_switch_description_supported",
                 "_rk4_switch_descriptions",
@@ -61,8 +62,18 @@ def _platform(name):
         else None,
         boolean=True if name == "switch" else None,
     )
+
+    class Entity:
+        def __init__(self, coordinator, *args, **kwargs):
+            self.coordinator = coordinator
+            self._subsystem = coordinator.device.rk4
+
     ns = dict(
         metadata=metadata,
+        require_number_metadata=lambda component, field: metadata.number,
+        TrovisHelperNumberDescription=type("Helper", (), {}),
+        TrovisEntity=Entity,
+        NumberEntity=object,
         require_datapoint_metadata=lambda component, field: metadata,
         replace=replace,
         _switch=lambda component, field, name, **kw: Switch(
@@ -126,6 +137,33 @@ def test_charging_field_selection(name):
             if field == PARALLEL:
                 assert ("Einstellung" if lang == "de" else "setting") in label
                 assert field not in data["entity"]["binary_sensor"]
+
+
+@pytest.mark.parametrize("step", [0.1, 0.5, 1])
+def test_flow_limit_preserves_raw_precision_and_service_values(step):
+    """The library owns writable increments and checks service requests."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    platform = _platform("number")
+    field = "parallel_pump_flow_limit"
+    desc = next(d for d in platform._RK4 if d.field == field)
+    desc.native_unit_of_measurement = "°C"
+    desc.device_class = "temperature"
+    platform.metadata.number = SimpleNamespace(min_value=20, max_value=90, step=step)
+    device = SimpleNamespace(rk4=SimpleNamespace(parallel_pump_flow_limit=40.1))
+    entity = platform.TrovisNumber(SimpleNamespace(device=device), desc)
+    assert entity._attr_native_step == step
+    assert entity.native_value == 40.1
+    entity._async_write_datapoint = AsyncMock()
+    if step == 1:
+        entity._async_write_datapoint.side_effect = RuntimeError("invalid step")
+        with pytest.raises(RuntimeError, match="invalid step"):
+            asyncio.run(entity.async_set_native_value(40.5))
+        assert entity.native_value == 40.1
+    else:
+        asyncio.run(entity.async_set_native_value(40.5))
+    entity._async_write_datapoint.assert_awaited_once_with(field, 40.5)
 
 
 def test_parallel_pump_setting_is_only_a_switch():
