@@ -54,7 +54,16 @@ def _platform(name):
             }
         )
     ]
+    metadata = SimpleNamespace(
+        writable=True,
+        number=SimpleNamespace(min_value=0, max_value=10, step=1)
+        if name == "number"
+        else None,
+        boolean=True if name == "switch" else None,
+    )
     ns = dict(
+        metadata=metadata,
+        require_datapoint_metadata=lambda component, field: metadata,
         replace=replace,
         _switch=lambda component, field, name, **kw: Switch(
             field, kw["key"], kw["translation_key"]
@@ -95,6 +104,19 @@ def test_charging_field_selection(name):
         assert not supported(coordinator, desc)
         device.dhw_charging_field_available = {field}.__contains__
         assert supported(coordinator, desc)
+        platform.metadata.writable = False
+        assert not supported(coordinator, desc)
+        platform.metadata.writable = True
+        if name == "number":
+            for attr in ("min_value", "max_value", "step"):
+                value = getattr(platform.metadata.number, attr)
+                setattr(platform.metadata.number, attr, None)
+                assert not supported(coordinator, desc)
+                setattr(platform.metadata.number, attr, value)
+        else:
+            platform.metadata.boolean = None
+            assert not supported(coordinator, desc)
+            platform.metadata.boolean = True
         device.rk4.clear()
         assert not supported(coordinator, desc)
         for lang in ("en", "de"):
@@ -183,6 +205,9 @@ def test_stale_field_blocks_queued_write(monkeypatch, field):
         ),
     )
     ns = dict(
+        require_datapoint_metadata=lambda *_: SimpleNamespace(
+            writable=True, boolean=True
+        ),
         CoordinatorEntity=Entity,
         HomeAssistantError=RuntimeError,
         component_supports_datapoint=lambda component, field: hasattr(component, field),

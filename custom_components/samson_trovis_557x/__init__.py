@@ -201,6 +201,22 @@ _DHW_CHARGING_FIELDS = frozenset(
 def dhw_charging_field_supported(coordinator: TrovisCoordinator, field: str) -> bool:
     """Check optional charging controls against the current library profile."""
     device = coordinator.device
+    metadata = require_datapoint_metadata(device.rk4, field)
+    if not metadata.writable:
+        return False
+    if field in {"parallel_pump_abort_time", "parallel_pump_flow_limit"}:
+        number = metadata.number
+        if (
+            number is None
+            or number.min_value is None
+            or number.max_value is None
+            or number.min_value >= number.max_value
+            or number.step is None
+            or number.step <= 0
+        ):
+            return False
+    elif metadata.boolean is None:
+        return False
     if field in {
         "intermediate_heating_function_enabled",
         "intermediate_heating_operation",
@@ -534,8 +550,8 @@ class TrovisEntity(CoordinatorEntity["TrovisCoordinator"]):
             if field in _DHW_CHARGING_FIELDS:
                 return (
                     super().available
-                    and dhw_charging_field_supported(self.coordinator, field)
                     and component_supports_datapoint(self._subsystem, field)
+                    and dhw_charging_field_supported(self.coordinator, field)
                     and getattr(self._subsystem, field, None) is not None
                 )
         return super().available
