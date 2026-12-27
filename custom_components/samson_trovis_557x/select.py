@@ -364,9 +364,6 @@ class TrovisPumpControlSelect(TrovisEntity, SelectEntity):
 
     async def async_select_option(self, option: str) -> None:
         """Set one pump to AUTO, ON, or OFF."""
-        if not self.coordinator.device.writing_enabled:
-            raise HomeAssistantError("Please enable writing for changes!")
-
         try:
             requested = PumpControlMode(option)
         except ValueError as err:

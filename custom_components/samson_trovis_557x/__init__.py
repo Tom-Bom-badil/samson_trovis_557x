@@ -510,8 +510,6 @@ class TrovisEntity(CoordinatorEntity["TrovisCoordinator"]):
             TrovisWriteVerificationError,
         )
 
-        if not self.coordinator.device.writing_enabled:
-            raise HomeAssistantError("Please enable writing for changes!")
         try:
             async with self.coordinator.async_modbus_write_guard():
                 verified = await self._subsystem.async_write_datapoint(
@@ -554,7 +552,7 @@ class TrovisEntity(CoordinatorEntity["TrovisCoordinator"]):
         )
 
         try:
-            async with self.coordinator.async_modbus_write_guard():
+            async with self.coordinator.async_modbus_write_guard(action="mode"):
                 await self._subsystem.async_set_operating_mode(
                     value,
                     access_code=self.coordinator.access_code,
@@ -580,7 +578,7 @@ class TrovisEntity(CoordinatorEntity["TrovisCoordinator"]):
         )
 
         try:
-            async with self.coordinator.async_modbus_write_guard():
+            async with self.coordinator.async_modbus_write_guard(action="mode"):
                 await self._subsystem.async_release_operating_mode_control(
                     access_code=self.coordinator.access_code,
                 )

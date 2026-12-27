@@ -466,9 +466,7 @@ def test_verified_write_publishes_without_full_poll_contract() -> None:
     )
     assert immediate_publish in init_source
     assert "await self.coordinator.async_request_refresh()" in init_source
-    assert (
-        switch_source.count(
-            "self.coordinator.async_set_updated_data(self.coordinator.device)"
-        )
-        >= 2
-    )
+    # Permission changes notify listeners without rescheduling the next poll.
+    # test_write_access_switch exercises those notifications during I/O.
+    assert immediate_publish not in switch_source
+    assert "async_request_refresh" not in switch_source

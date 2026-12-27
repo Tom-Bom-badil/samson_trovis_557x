@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from time import monotonic
+from typing import Literal
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -42,6 +43,7 @@ from .exclusion_state import (
     with_confirmed_automatic,
 )
 from .read_exclusions import parse_address_list
+from .timing import modbus_timing
 
 _LOGGER = logging.getLogger(__name__)
 _DEV_LOGGER = logging.getLogger("TROVIS dev log")
@@ -75,6 +77,15 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
         self._developer_mode = developer_mode
         self._exclusion_reload_pending = False
         self._modbus_lock = asyncio.Lock()
+        self._write_generation = 0
+        self._granted_generation: int | None = None
+        self._write_reset_pending = False
+        timing = modbus_timing(entry.options)
+        # Budget one write and up to three verification reads. Some
+        # transports retry busy responses below the library's retry loop.
+        self._write_access_timeout = timing["connect_delay"] + 4 * (
+            timing["timeout"] + timing["message_spacing"]
+        )
         self._scan_active = False
         self._scan_task: asyncio.Task[None] | None = None
         self._scan_listener: Callable[[], None] | None = None
@@ -120,19 +131,66 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
         if self._scan_listener is not None:
             self._scan_listener()
 
+    @property
+    def writing_enabled(self) -> bool:
+        """Only accept a device grant that has not been revoked locally."""
+        return (
+            self._granted_generation == self._write_generation
+            and self.device.writing_enabled
+        )
+
     @asynccontextmanager
-    async def async_modbus_write_guard(self) -> AsyncIterator[None]:
-        """Never allow HA-originated Modbus writes to overlap a scan/poll."""
-        if self._scan_active:
-            raise HomeAssistantError(
-                "TROVIS datapoint scan is running; writing is paused"
-            )
-        async with self._modbus_lock:
+    async def async_modbus_write_guard(
+        self,
+        *,
+        action: Literal["write", "enable", "disable", "mode"] = "write",
+    ) -> AsyncIterator[None]:
+        """Serialize writes and invalidate queued work as soon as OFF arrives."""
+        if action == "disable" and self._write_reset_pending:
+            raise HomeAssistantError("TROVIS write access reset in progress")
+        if action in ("enable", "disable"):
+            self._write_generation += 1
+        if action == "disable":
+            self.async_update_listeners()
+        generation = self._write_generation
+
+        def check() -> None:
             if self._scan_active:
                 raise HomeAssistantError(
                     "TROVIS datapoint scan is running; writing is paused"
                 )
-            yield
+            if action in ("write", "enable") and generation != self._write_generation:
+                raise HomeAssistantError("TROVIS write access changed while waiting")
+            if action == "write" and not self.writing_enabled:
+                raise HomeAssistantError("Please enable writing for changes!")
+
+        if action in ("write", "mode"):
+            check()
+            async with self._modbus_lock:
+                check()
+                yield
+            return
+
+        # Bound both queueing and I/O. A timed-out switch request must
+        # never be dispatched after a slow poll eventually releases the bus.
+        if action == "disable":
+            self._write_reset_pending = True
+        try:
+            check()
+            async with (
+                asyncio.timeout(self._write_access_timeout),
+                self._modbus_lock,
+            ):
+                check()
+                yield
+                if action == "enable":
+                    check()
+                    self._granted_generation = generation
+        finally:
+            if action == "disable":
+                self._write_reset_pending = False
+            else:
+                self.async_update_listeners()
 
     def async_toggle_scan(self) -> None:
         """Start a fresh scan or request cancellation of the running scan."""
