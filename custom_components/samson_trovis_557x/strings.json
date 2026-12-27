@@ -61,7 +61,7 @@
           "modbus_message_spacing": "Modbus message spacing"
         },
         "data_description": {
-          "read_weekly_programs": "Read available heating, hot water and circulation schedules at most once an hour. Experimental, read-only and off by default.",
+          "read_weekly_programs": "Read heating, hot water and circulation schedules hourly. Editing one day also requires write access and explicit confirmation. Experimental and off by default.",
           "scan_interval": "Waiting time between the end of one update and the start of the next. Default: 60 s.",
           "modbus_timeout": "Requested Modbus response timeout. Default: 5 s.",
           "modbus_connect_delay": "Additional waiting time after establishing a connection. Default: 0 s.",
@@ -859,6 +859,28 @@
     }
   },
   "services": {
+    "set_weekly_program_day": {
+      "name": "Set one day of a weekly program",
+      "description": "Replaces one day on the controller. Select one weekly program sensor and enable write access first.",
+      "fields": {
+        "day": {
+          "name": "Weekday",
+          "description": "Weekday in the controller's local time."
+        },
+        "windows": {
+          "name": "New time windows",
+          "description": "Enter up to three separate windows in order, e.g. 06:00-08:00 and 16:00-22:00. Use 15-minute steps. An empty list clears the day."
+        },
+        "expected": {
+          "name": "Current time windows",
+          "description": "Copy this day's list from the sensor attributes. Use an empty list for a day with no windows."
+        },
+        "confirm": {
+          "name": "Confirm replacement",
+          "description": "Allow writing the new windows to the controller for this day."
+        }
+      }
+    },
     "set_simulation_value": {
       "name": "Set simulation value",
       "description": "Changes one local heating-circuit simulation parameter without writing to the controller.",
@@ -879,6 +901,27 @@
     }
   },
   "exceptions": {
+    "weekly_program_target": {
+      "message": "Select exactly one weekly program sensor by entity ID."
+    },
+    "weekly_program_confirm": {
+      "message": "Confirm that you want to replace the entire day."
+    },
+    "weekly_program_unavailable": {
+      "message": "Check that weekly program reading is enabled, the sensor is available and the installed trovis-modbus library supports editing."
+    },
+    "weekly_program_locked": {
+      "message": "Enable the controller's write access switch before editing a schedule."
+    },
+    "weekly_program_changed": {
+      "message": "The expected windows no longer match. Review the current sensor attributes before editing."
+    },
+    "weekly_program_invalid": {
+      "message": "Check the latest weekly program and enter up to three separate time windows in order, using 15-minute steps."
+    },
+    "weekly_program_unconfirmed": {
+      "message": "The schedule change could not be verified. Check the controller before trying again."
+    },
     "not_simulation_entity": {
       "message": "Entity {entity_id} is not a TROVIS heating-curve simulation helper."
     },

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 import voluptuous as vol
 from homeassistant.components.modbus import async_get_unit
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform, UnitOfTemperature
+from homeassistant.const import ATTR_ENTITY_ID, Platform, UnitOfTemperature
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import (
     ConfigEntryNotReady,
@@ -76,6 +76,16 @@ if TYPE_CHECKING:
 
 SERVICE_SET_SIMULATION_VALUE = "set_simulation_value"
 SERVICE_RESET_SIMULATION = "reset_simulation"
+SERVICE_SET_WEEKLY_PROGRAM_DAY = "set_weekly_program_day"
+WEEKDAYS = (
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+)
 ATTR_SIMULATION_FIELD = "field"
 ATTR_SIMULATION_VALUE = "value"
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -631,6 +641,31 @@ async def _async_reset_simulation(
     await entity.async_reset_simulation()
 
 
+async def _async_set_weekly_program_day(
+    entity: Any,
+    service_call: ServiceCall,
+) -> None:
+    """Prevent a broad HA target from editing several programs at once."""
+    from .sensor import TrovisWeeklyProgramSensor
+
+    data = service_call.data
+    if (
+        not isinstance(entity, TrovisWeeklyProgramSensor)
+        or set(data) != {ATTR_ENTITY_ID, "day", "windows", "expected", "confirm"}
+        or data[ATTR_ENTITY_ID] not in (entity.entity_id, [entity.entity_id])
+    ):
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="weekly_program_target"
+        )
+    if data["confirm"] is not True:
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="weekly_program_confirm"
+        )
+    await entity.async_set_weekly_program_day(
+        data["day"], data["windows"], data["expected"]
+    )
+
+
 async def async_setup(
     hass: HomeAssistant,
     _config: Mapping[str, Any],
@@ -654,6 +689,19 @@ async def async_setup(
         entity_domain="sensor",
         schema=None,
         func=_async_reset_simulation,
+    )
+    service.async_register_platform_entity_service(
+        hass,
+        DOMAIN,
+        SERVICE_SET_WEEKLY_PROGRAM_DAY,
+        entity_domain="sensor",
+        schema={
+            vol.Required("day"): vol.In(WEEKDAYS),
+            vol.Required("windows"): [str],
+            vol.Required("expected"): [str],
+            vol.Required("confirm"): bool,
+        },
+        func=_async_set_weekly_program_day,
     )
     return True
 

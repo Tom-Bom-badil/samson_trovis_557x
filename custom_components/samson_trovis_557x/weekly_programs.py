@@ -1,7 +1,8 @@
-"""Optional, read-only snapshots of controller weekly programs."""
+"""Optional snapshots of controller weekly programs."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from time import monotonic
 from typing import TYPE_CHECKING
@@ -45,6 +46,21 @@ class WeeklyPrograms:
     @property
     def due(self) -> bool:
         return self.enabled and monotonic() >= self._next_read
+
+    def invalidate(self, key: str) -> None:
+        """Stop serving an uncertain schedule and retry on the next poll."""
+        self.values.pop(key, None)
+        self._next_read = 0.0
+
+    async def async_reload(self, key: str) -> None:
+        """Reconcile a failed edit under the existing Modbus lock."""
+        try:
+            self.values[key] = await self.device.async_read_weekly_program(key)
+        except asyncio.CancelledError:
+            self.invalidate(key)
+            raise
+        except (ModbusError, OSError, ValueError):
+            self.invalidate(key)
 
     async def async_refresh(self) -> None:
         """Read at most once an hour under the coordinator's Modbus lock."""

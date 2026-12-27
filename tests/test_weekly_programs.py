@@ -1,11 +1,14 @@
-"""Read-only weekly schedules, without a running Home Assistant."""
+"""Weekly schedules, without a running Home Assistant."""
 
+import ast
 import asyncio
 import importlib.util
+import json
 import sys
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, call
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
@@ -114,10 +117,9 @@ def test_rejected_program_is_skipped_until_reload(weekly, device, monkeypatch):
     assert weekly.WeeklyPrograms(device, True).keys == ("rk1", "dhw", "zp")
 
 
-def test_sensors_report_hours_and_day_windows():
+@pytest.fixture
+def sensor_class():
     """Execute the production sensor properties with a minimal HA stand-in."""
-    import ast
-
     module = ast.parse((COMPONENT / "sensor.py").read_text())
     classes = [
         n
@@ -128,6 +130,8 @@ def test_sensors_report_hours_and_day_windows():
 
     class Base:
         available = True
+        enabled = True
+        entity_id = "sensor.test_zp_weekly_program"
 
         def __init__(self, coordinator, key, component, platform):
             self.coordinator = coordinator
@@ -141,17 +145,229 @@ def test_sensors_report_hours_and_day_windows():
         SensorDeviceClass=SimpleNamespace(DURATION="duration"),
         UnitOfTime=SimpleNamespace(HOURS="h"),
         MATCH_ALL="*",
+        ConfigEntryState=SimpleNamespace(LOADED="loaded"),
+        CONF_READ_WEEKLY_PROGRAMS="read_weekly_programs",
+        ServiceValidationError=ActionError,
+        HomeAssistantError=ActionError,
+        ModbusError=OSError,
+        TrovisWriteAccessDisabledError=PermissionError,
+        TrovisWriteAccessError=PermissionError,
+        TrovisWriteVerificationError=RuntimeError,
+        asyncio=asyncio,
+        DOMAIN="samson_trovis_557x",
     )
     exec(compile(ast.Module(body=classes, type_ignores=[]), "<sensor>", "exec"), env)
+    return env["TrovisWeeklyProgramSensor"]
+
+
+class ActionError(Exception):
+    def __init__(self, *, translation_domain, translation_key):
+        super().__init__(translation_key)
+
+
+def test_sensors_report_hours_and_day_windows(sensor_class):
     programs = SimpleNamespace(
         values={"zp": SimpleNamespace(hours=1.25, days={"monday": ["06:00-07:15"]})}
     )
-    sensor = env["TrovisWeeklyProgramSensor"](
-        SimpleNamespace(weekly_programs=programs), "zp"
-    )
+    sensor = sensor_class(SimpleNamespace(weekly_programs=programs), "zp")
     assert sensor.key == "zp_weekly_program"
     assert sensor.available and sensor.native_value == 1.25
     assert sensor.extra_state_attributes == {"monday": ["06:00-07:15"]}
     programs.values.clear()
     assert not sensor.available and sensor.native_value is None
     assert sensor.extra_state_attributes == {}
+
+
+@pytest.fixture
+def editor(sensor_class, device, weekly):
+    device.writing_enabled = True
+    device.async_write_weekly_program_day = AsyncMock()
+    programs = weekly.WeeklyPrograms(device, True)
+    programs.values["zp"] = SimpleNamespace(
+        hours=1.25, days={"monday": ["06:00-07:15"]}
+    )
+    entry = SimpleNamespace(
+        state="loaded", disabled_by=None, options={"read_weekly_programs": True}
+    )
+    coordinator = SimpleNamespace(
+        device=device,
+        weekly_programs=programs,
+        access_code=123,
+        config_entry=entry,
+        async_modbus_write_guard=nullcontext,
+        async_set_updated_data=Mock(),
+        async_update_listeners=Mock(),
+    )
+    entry.runtime_data = coordinator
+    return sensor_class(coordinator, "zp")
+
+
+def test_edit_uses_cached_week_and_publishes_verified_program(editor, device):
+    coordinator = editor.coordinator
+    original = coordinator.weekly_programs.values["zp"]
+    new = SimpleNamespace(hours=0, days={"monday": []})
+    write = device.async_write_weekly_program_day
+    write.return_value = new
+    asyncio.run(editor.async_set_weekly_program_day("monday", [], ["06:00-07:15"]))
+    write.assert_awaited_once_with(
+        "zp", "monday", [], expected=original, access_code=123
+    )
+    assert editor.native_value == 0
+    assert editor.extra_state_attributes == {"monday": []}
+    coordinator.async_set_updated_data.assert_called_once_with(device)
+    device.async_read_weekly_program.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda e: setattr(e, "enabled", False),
+        lambda e: setattr(e.coordinator.config_entry, "state", "unloading"),
+        lambda e: setattr(e.coordinator.config_entry, "disabled_by", "user"),
+        lambda e: e.coordinator.config_entry.options.clear(),
+        lambda e: e.coordinator.weekly_programs.values.clear(),
+        lambda e: setattr(e.coordinator.weekly_programs, "enabled", False),
+        lambda e: setattr(e.coordinator.device, "writing_enabled", False),
+        lambda e: setattr(e.coordinator.device, "weekly_program_keys", ()),
+        lambda e: setattr(e.coordinator.device, "async_write_weekly_program_day", None),
+        lambda e: e.coordinator.weekly_programs.values["zp"].days.update(monday=[]),
+    ],
+)
+def test_recheck_while_waiting_for_write_lock(editor, device, change):
+    write = device.async_write_weekly_program_day
+
+    @asynccontextmanager
+    async def guard():
+        change(editor)
+        yield
+
+    editor.coordinator.async_modbus_write_guard = guard
+    with pytest.raises(ActionError):
+        asyncio.run(editor.async_set_weekly_program_day("monday", [], ["06:00-07:15"]))
+    write.assert_not_awaited()
+    device.async_read_weekly_program.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "error", [TimeoutError, RuntimeError, ValueError, PermissionError]
+)
+@pytest.mark.parametrize("read_fails", [False, True])
+def test_failed_edit_reads_only_that_program_under_lock(
+    editor, device, error, read_fails
+):
+    coordinator = editor.coordinator
+    programs = coordinator.weekly_programs
+    programs._next_read = float("inf")
+    programs.values["dhw"] = other = object()
+    device.async_write_weekly_program_day.side_effect = error()
+    device.async_read_weekly_program.return_value = SimpleNamespace(
+        hours=3, days={"monday": ["12:00-15:00"]}
+    )
+    if read_fails:
+        device.async_read_weekly_program.side_effect = TimeoutError()
+
+    @asynccontextmanager
+    async def guard():
+        try:
+            yield
+        finally:
+            device.async_read_weekly_program.assert_awaited_once_with("zp")
+
+    coordinator.async_modbus_write_guard = guard
+    with pytest.raises(ActionError):
+        asyncio.run(editor.async_set_weekly_program_day("monday", [], ["06:00-07:15"]))
+    device.async_write_weekly_program_day.assert_awaited_once()
+    assert programs.values["dhw"] is other
+    if read_fails:
+        assert not editor.available and programs.due
+    else:
+        assert editor.native_value == 3 and not programs.due
+    coordinator.async_update_listeners.assert_called_once_with()
+
+
+@pytest.mark.parametrize("during_reload", [False, True])
+def test_cancelled_edit_invalidates_snapshot_and_never_replays(
+    editor, device, during_reload
+):
+    programs = editor.coordinator.weekly_programs
+    programs._next_read = float("inf")
+    device.async_write_weekly_program_day.side_effect = (
+        TimeoutError() if during_reload else asyncio.CancelledError()
+    )
+    device.async_read_weekly_program.side_effect = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(editor.async_set_weekly_program_day("monday", [], ["06:00-07:15"]))
+    device.async_write_weekly_program_day.assert_awaited_once()
+    assert device.async_read_weekly_program.await_count == int(during_reload)
+    assert not editor.available and programs.due
+    editor.coordinator.async_update_listeners.assert_called_once_with()
+
+
+@pytest.fixture
+def action(monkeypatch, sensor_class):
+    """Run the actual entity service handler as HA would after schema validation."""
+    init = ast.parse((COMPONENT / "__init__.py").read_text())
+    nodes = [
+        node
+        for node in init.body
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "_async_set_weekly_program_day"
+    ]
+    assert len(nodes) == 1
+    monkeypatch.setitem(
+        sys.modules,
+        "test_weekly.sensor",
+        SimpleNamespace(TrovisWeeklyProgramSensor=sensor_class),
+    )
+    env = dict(
+        __package__="test_weekly",
+        ServiceValidationError=ActionError,
+        DOMAIN="samson_trovis_557x",
+        ServiceCall=object,
+        Any=object,
+        ATTR_ENTITY_ID="entity_id",
+    )
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), "<service>", "exec"), env)
+    return env[nodes[0].name]
+
+
+def test_service_requires_one_explicit_target_and_confirmation(action, editor, device):
+    data = dict(
+        entity_id=[editor.entity_id],
+        day="monday",
+        expected=["06:00-07:15"],
+        windows=[],
+        confirm=True,
+    )
+    for bad in (
+        dict(entity_id=[editor.entity_id, "sensor.other"]),
+        dict(entity_id="all"),
+        dict(entity_id="sensor.other"),
+        dict(device_id=["test"]),
+        dict(area_id=["test"]),
+        dict(confirm=False),
+        dict(confirm=1),
+        dict(confirm="yes"),
+    ):
+        with pytest.raises(ActionError):
+            asyncio.run(action(editor, SimpleNamespace(data=data | bad)))
+    with pytest.raises(ActionError):
+        asyncio.run(action(object(), SimpleNamespace(data=data)))
+    device.async_write_weekly_program_day.assert_not_awaited()
+    asyncio.run(action(editor, SimpleNamespace(data=data)))
+    device.async_write_weekly_program_day.assert_awaited_once()
+
+
+def test_weekly_service_contract():
+    name = "set_weekly_program_day"
+    init = (COMPONENT / "__init__.py").read_text()
+    assert f'SERVICE_SET_WEEKLY_PROGRAM_DAY = "{name}"' in init
+    assert "func=_async_set_weekly_program_day" in init
+    yaml = (COMPONENT / "services.yaml").read_text().split(f"{name}:")[1]
+    fields = {"day", "windows", "expected", "confirm"}
+    for field in fields:
+        assert f"    {field}:\n      required: true" in yaml
+        assert f'vol.Required("{field}")' in init
+    for language in ("en", "de"):
+        strings = json.loads((COMPONENT / f"translations/{language}.json").read_text())
+        assert strings["services"][name]["fields"].keys() == fields

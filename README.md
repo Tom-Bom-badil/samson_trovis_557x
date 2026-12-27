@@ -41,13 +41,38 @@ It is recommended to install the integration through HACS, restart Home Assistan
 ### Optional weekly programs
 
 With a compatible `trovis-modbus` version and firmware newer than 1.85,
-**Configure → Read weekly programs** enables read-only diagnostic sensors
+**Configure → Read weekly programs** enables diagnostic sensors
 for available heating circuits, domestic hot water and circulation.
 The option is off by default. When enabled, the integration reads the
 [weekly programs](https://github.com/Tom-Bom-badil/samson_trovis_557x/wiki/Zeitsteuerungsprogramme)
-at most once an hour. Each sensor shows scheduled hours per week. Its
+hourly during normal polling. Each sensor shows scheduled hours per week. Its
 `monday` through `sunday` attributes list local time windows such as
 `06:00-22:00`. Overrides and holidays may change actual operating times.
+
+#### Replace one day
+
+With a library version that supports editing, select one weekly program
+sensor by entity ID and enable the controller's **Write access** switch.
+The action replaces all windows for one weekday. Copy the day's current
+attribute into `expected` and provide the complete new list in `windows`.
+Use up to three separate, ordered windows on a 15-minute grid. Use
+`24:00` only as an end time. An empty list (`[]`) clears the entire day.
+
+```yaml
+action: samson_trovis_557x.set_weekly_program_day
+target:
+  entity_id: sensor.example_rk1_weekly_program
+data:
+  day: monday
+  expected: ["06:00-22:00"]
+  windows: ["06:00-08:00", "16:00-22:00"]
+  confirm: true
+```
+
+The controller's week must still match the sensor snapshot. After an
+edit, check the sensor and turn write access off. If verification fails,
+the integration tries to read the affected week again. Check the controller
+before retrying an unconfirmed change.
 
 ## 👉 Supported controllers
 

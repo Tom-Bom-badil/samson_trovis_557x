@@ -7,6 +7,7 @@ the same shared components and never own exclusive datapoints.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import time
 from enum import IntEnum
@@ -21,11 +22,16 @@ from homeassistant.components.sensor import (
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import MATCH_ALL, EntityCategory, UnitOfTime
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from modbus_connection import ModbusError
 from trovis_modbus import (
     OUTDOOR_TEMPERATURES,
     HeatingCircuitControlMode,
     MonthDay,
+    TrovisWriteAccessDisabledError,
+    TrovisWriteAccessError,
+    TrovisWriteVerificationError,
 )
 from trovis_modbus.metadata import EnumMetadata, NumberMetadata
 
@@ -37,6 +43,7 @@ from . import (
     require_number_metadata,
     rk1_to_rk3_indices,
 )
+from .const import CONF_READ_WEEKLY_PROGRAMS, DOMAIN
 from .coordinator import TrovisConfigEntry, TrovisCoordinator
 from .sensor_statistics import (
     STATISTIC_ATTRIBUTE_NAMES,
@@ -1210,6 +1217,84 @@ class TrovisWeeklyProgramSensor(TrovisEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, list[str]]:
         week = self.coordinator.weekly_programs.values.get(self._key)
         return week.days if week else {}
+
+    async def async_set_weekly_program_day(
+        self, day: str, windows: list[str], expected: list[str]
+    ) -> None:
+        """Replace one day, retaining the displayed week as a precondition."""
+        coordinator = self.coordinator
+        device = coordinator.device
+        programs = coordinator.weekly_programs
+        week = programs.values.get(self._key)
+
+        def check_ready() -> None:
+            entry = coordinator.config_entry
+            if (
+                not self.enabled
+                or not self.available
+                or entry.state != ConfigEntryState.LOADED
+                or entry.disabled_by is not None
+                or entry.runtime_data is not coordinator
+                or entry.options.get(CONF_READ_WEEKLY_PROGRAMS) is not True
+                or self._key not in programs.keys
+                or not callable(getattr(device, "async_write_weekly_program_day", None))
+            ):
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="weekly_program_unavailable",
+                )
+            if device.writing_enabled is not True:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="weekly_program_locked"
+                )
+            if (
+                week is None
+                or week.days.get(day) != expected
+                or programs.values.get(self._key) != week
+            ):
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN, translation_key="weekly_program_changed"
+                )
+
+        check_ready()
+        async with coordinator.async_modbus_write_guard():
+            check_ready()  # A poll or switch change may have won the lock.
+            try:
+                updated = await device.async_write_weekly_program_day(
+                    self._key,
+                    day,
+                    windows,
+                    expected=week,
+                    access_code=coordinator.access_code,
+                )
+            except asyncio.CancelledError:
+                programs.invalidate(self._key)
+                coordinator.async_update_listeners()
+                raise
+            except (
+                ValueError,
+                ModbusError,
+                OSError,
+                TrovisWriteAccessDisabledError,
+                TrovisWriteAccessError,
+                TrovisWriteVerificationError,
+            ) as err:
+                # The controller might have applied an unacknowledged write.
+                try:
+                    await programs.async_reload(self._key)
+                finally:
+                    coordinator.async_update_listeners()
+                if isinstance(err, ValueError):
+                    raise ServiceValidationError(
+                        translation_domain=DOMAIN,
+                        translation_key="weekly_program_invalid",
+                    ) from err
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="weekly_program_unconfirmed",
+                ) from err
+            programs.values[self._key] = updated
+        coordinator.async_set_updated_data(device)
 
 
 class TrovisModbusAddressScanSensor(TrovisEntity, SensorEntity):
