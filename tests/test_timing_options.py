@@ -18,6 +18,7 @@ COMPONENT = (
     Path(__file__).resolve().parents[1] / "custom_components" / "samson_trovis_557x"
 )
 OPTION_KEYS = {
+    "read_weekly_programs",
     "scan_interval",
     "modbus_timeout",
     "modbus_connect_delay",
@@ -125,6 +126,9 @@ def test_options_flow_keeps_unrelated_options(timing):
         )
     }
     namespace.update(
+        supports_weekly_programs=lambda fw: fw in (233, 308),
+        CONF_READ_WEEKLY_PROGRAMS="read_weekly_programs",
+        CONF_FIRMWARE="firmware_reference",
         OptionsFlowWithReload=_OptionsFlow,
         vol=SimpleNamespace(
             Required=lambda key, default: (key, default),
@@ -143,7 +147,9 @@ def test_options_flow_keeps_unrelated_options(timing):
         "heat_meter_indices": [1],
         "detected_sensors": ["af1"],
     }
-    flow.config_entry = SimpleNamespace(options=existing)
+    flow.config_entry = SimpleNamespace(
+        options=existing, data={"model": 5573, "firmware_reference": 233}
+    )
     form = asyncio.run(flow.async_step_init())
     assert form["step_id"] == "init"
     assert dict(form["data_schema"].keys()) == {
@@ -151,12 +157,22 @@ def test_options_flow_keeps_unrelated_options(timing):
         "modbus_timeout": 5.0,
         "modbus_connect_delay": 0.0,
         "modbus_message_spacing": 0,
+        "read_weekly_programs": False,
     }
+    assert form["data_schema"].pop(("read_weekly_programs", False)) is bool
     assert all(
         selector["unit_of_measurement"] == "s"
         for selector in form["data_schema"].values()
     )
+    flow.config_entry.data.update(model=55781, firmware_reference=308)
+    other = asyncio.run(flow.async_step_init())
+    assert ("read_weekly_programs", False) in other["data_schema"]
+    flow.config_entry.data.update(model=5573, firmware_reference=185)
+    legacy = asyncio.run(flow.async_step_init())
+    assert legacy["data_schema"] == form["data_schema"]
+    flow.config_entry.data["firmware_reference"] = 233
     submitted = {
+        "read_weekly_programs": True,
         "scan_interval": 15,
         "modbus_timeout": 1,
         "modbus_connect_delay": 0,

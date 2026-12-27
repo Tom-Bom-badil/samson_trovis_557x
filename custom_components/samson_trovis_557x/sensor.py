@@ -19,7 +19,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import MATCH_ALL, EntityCategory
+from homeassistant.const import MATCH_ALL, EntityCategory, UnitOfTime
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from trovis_modbus import (
@@ -913,6 +913,10 @@ async def async_setup_entry(
     )
     if device.has_rk4:
         entities.append(TrovisDomesticHotWaterSimulationSensor(coordinator))
+    entities.extend(
+        TrovisWeeklyProgramSensor(coordinator, key)
+        for key in coordinator.weekly_programs.keys
+    )
     entities.append(TrovisModbusAddressScanSensor(coordinator))
     async_add_entities(entities)
     entry.async_on_unload(statistics_manager.stop)
@@ -1176,6 +1180,36 @@ class TrovisSensor(TrovisEntity, SensorEntity):
             return None
 
         return {"month": value.month, "day": value.day}
+
+
+class TrovisWeeklyProgramSensor(TrovisEntity, SensorEntity):
+    """Scheduled weekly hours, independent of actual operating state."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = SensorDeviceClass.DURATION
+    _attr_native_unit_of_measurement = UnitOfTime.HOURS
+    _attr_icon = "mdi:calendar-clock"
+    _unrecorded_attributes = frozenset({MATCH_ALL})
+
+    def __init__(self, coordinator: TrovisCoordinator, key: str) -> None:
+        super().__init__(coordinator, f"{key}_weekly_program", "controller", "sensor")
+        self._key = key
+
+    @property
+    def available(self) -> bool:
+        return (
+            super().available and self._key in self.coordinator.weekly_programs.values
+        )
+
+    @property
+    def native_value(self) -> float | None:
+        week = self.coordinator.weekly_programs.values.get(self._key)
+        return week.hours if week else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, list[str]]:
+        week = self.coordinator.weekly_programs.values.get(self._key)
+        return week.days if week else {}
 
 
 class TrovisModbusAddressScanSensor(TrovisEntity, SensorEntity):

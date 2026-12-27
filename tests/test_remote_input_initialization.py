@@ -56,6 +56,7 @@ class _Device:
 class _Coordinator:
     def __init__(self):
         self.device = _Device()
+        self.weekly_programs = SimpleNamespace(keys=())
         self.last_update_success = False
         self.scan_active = False
         self.listeners = []

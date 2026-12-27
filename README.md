@@ -38,6 +38,17 @@ supported settings back to it.
 It is recommended to install the integration through HACS, restart Home Assistant and add
 **SAMSON TROVIS 557x** under **Settings → Devices & services → Add integration**. See the [Installation and Setup](https://github.com/Tom-Bom-badil/samson_trovis_557x/wiki/Installation-and-setup) section of the wiki for detailed instructions.
 
+### Optional weekly programs
+
+With a compatible `trovis-modbus` version and firmware newer than 1.85,
+**Configure → Read weekly programs** enables read-only diagnostic sensors
+for available heating circuits, domestic hot water and circulation.
+The option is off by default. When enabled, the integration reads the
+[weekly programs](https://github.com/Tom-Bom-badil/samson_trovis_557x/wiki/Zeitsteuerungsprogramme)
+at most once an hour. Each sensor shows scheduled hours per week. Its
+`monday` through `sunday` attributes list local time windows such as
+`06:00-22:00`. Overrides and holidays may change actual operating times.
+
 ## 👉 Supported controllers
 
 The following controllers are currently supported:

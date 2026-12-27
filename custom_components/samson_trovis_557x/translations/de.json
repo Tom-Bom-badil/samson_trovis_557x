@@ -52,14 +52,16 @@
     "step": {
       "init": {
         "title": "Abfrageintervall und Modbus-Timing",
-        "description": "Alle Werte werden in Sekunden angegeben. Die Modbus-Einstellungen gelten auch für den Sniffer. Ändere die Standardwerte nur bei Bedarf.",
+        "description": "Zeitangaben in Sekunden. Die Modbus-Einstellungen gelten auch für den Sniffer. Ändere die Standardwerte nur bei Bedarf.",
         "data": {
+          "read_weekly_programs": "Wochenprogramme auslesen",
           "scan_interval": "Abfrageintervall",
           "modbus_timeout": "Modbus-Timeout",
           "modbus_connect_delay": "Modbus-Verbindungsverzögerung",
           "modbus_message_spacing": "Modbus-Nachrichtenabstand"
         },
         "data_description": {
+          "read_weekly_programs": "Liest verfügbare Wochenprogramme für Heizung, Warmwasser und Zirkulation höchstens einmal pro Stunde. Experimentell, nur lesend und standardmäßig aus.",
           "scan_interval": "Wartezeit zwischen dem Ende einer Aktualisierung und dem Beginn der nächsten. Standard: 60 s.",
           "modbus_timeout": "Angeforderte Wartezeit auf eine Modbus-Antwort. Standard: 5 s.",
           "modbus_connect_delay": "Zusätzliche Wartezeit nach dem Verbindungsaufbau. Standard: 0 s.",
@@ -120,6 +122,21 @@
   },
   "entity": {
     "sensor": {
+      "rk1_weekly_program": {
+        "name": "Wochenprogramm Heizkreis 1"
+      },
+      "rk2_weekly_program": {
+        "name": "Wochenprogramm Heizkreis 2"
+      },
+      "rk3_weekly_program": {
+        "name": "Wochenprogramm Heizkreis 3"
+      },
+      "dhw_weekly_program": {
+        "name": "Wochenprogramm Warmwasser"
+      },
+      "zp_weekly_program": {
+        "name": "Wochenprogramm Zirkulation"
+      },
       "datapoint_scan": {
         "name": "ZZ - Sniffer Status"
       },

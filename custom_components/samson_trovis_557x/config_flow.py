@@ -52,6 +52,7 @@ from .const import (
     CONF_MODEL,
     CONF_PARITY,
     CONF_PORT,
+    CONF_READ_WEEKLY_PROGRAMS,
     CONF_SCAN_INTERVAL,
     CONF_SLUG,
     CONF_STOPBITS,
@@ -70,6 +71,7 @@ from .const import (
     SERIAL_BAUDRATES,
 )
 from .timing import DEFAULT_TIMING_OPTIONS, modbus_timing, polling_interval
+from .weekly_programs import supports_weekly_programs
 
 _UNIT = NumberSelector(
     NumberSelectorConfig(
@@ -598,6 +600,14 @@ class TrovisOptionsFlow(OptionsFlowWithReload):
                 )
 
         values = {**DEFAULT_TIMING_OPTIONS, **options, **(user_input or {})}
+        optional = {}
+        if supports_weekly_programs(self.config_entry.data.get(CONF_FIRMWARE)):
+            optional[
+                vol.Required(
+                    CONF_READ_WEEKLY_PROGRAMS,
+                    default=values.get(CONF_READ_WEEKLY_PROGRAMS, False),
+                )
+            ] = bool
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
@@ -644,6 +654,7 @@ class TrovisOptionsFlow(OptionsFlowWithReload):
                             unit_of_measurement="s",
                         )
                     ),
+                    **optional,
                 }
             ),
             errors=errors,

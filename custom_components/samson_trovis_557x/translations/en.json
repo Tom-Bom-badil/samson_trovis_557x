@@ -52,14 +52,16 @@
     "step": {
       "init": {
         "title": "Polling and Modbus timing",
-        "description": "All values are in seconds. Modbus settings also apply to the sniffer. Change the defaults only if needed.",
+        "description": "Timing values are in seconds. Modbus settings also apply to the sniffer. Change the defaults only if needed.",
         "data": {
+          "read_weekly_programs": "Read weekly programs",
           "scan_interval": "Polling interval",
           "modbus_timeout": "Modbus timeout",
           "modbus_connect_delay": "Modbus connect delay",
           "modbus_message_spacing": "Modbus message spacing"
         },
         "data_description": {
+          "read_weekly_programs": "Read available heating, hot water and circulation schedules at most once an hour. Experimental, read-only and off by default.",
           "scan_interval": "Waiting time between the end of one update and the start of the next. Default: 60 s.",
           "modbus_timeout": "Requested Modbus response timeout. Default: 5 s.",
           "modbus_connect_delay": "Additional waiting time after establishing a connection. Default: 0 s.",
@@ -120,6 +122,21 @@
   },
   "entity": {
     "sensor": {
+      "rk1_weekly_program": {
+        "name": "Heating circuit 1 weekly program"
+      },
+      "rk2_weekly_program": {
+        "name": "Heating circuit 2 weekly program"
+      },
+      "rk3_weekly_program": {
+        "name": "Heating circuit 3 weekly program"
+      },
+      "dhw_weekly_program": {
+        "name": "Hot water weekly program"
+      },
+      "zp_weekly_program": {
+        "name": "Circulation weekly program"
+      },
       "datapoint_scan": {
         "name": "ZZ - Sniffer Status"
       },

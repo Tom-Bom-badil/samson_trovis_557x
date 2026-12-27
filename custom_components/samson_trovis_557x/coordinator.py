@@ -33,6 +33,7 @@ from .const import (
     CONF_ACCESS_CODE,
     CONF_EXCLUDED_COILS,
     CONF_EXCLUDED_REGISTERS,
+    CONF_READ_WEEKLY_PROGRAMS,
     DOMAIN,
     SCAN_INTERVAL,
 )
@@ -42,6 +43,7 @@ from .exclusion_state import (
     with_confirmed_automatic,
 )
 from .read_exclusions import parse_address_list
+from .weekly_programs import WeeklyPrograms
 
 _LOGGER = logging.getLogger(__name__)
 _DEV_LOGGER = logging.getLogger("TROVIS dev log")
@@ -85,6 +87,9 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
         self.scan_report: str | None = None
         self.scan_timestamp: str | None = None
         self.scan_requests = 0
+        self.weekly_programs = WeeklyPrograms(
+            device, entry.options.get(CONF_READ_WEEKLY_PROGRAMS, False)
+        )
 
         if developer_mode:
             _DEV_LOGGER.setLevel(logging.INFO)
@@ -299,6 +304,11 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
                 )
 
             raise UpdateFailed(f"Error communicating with Trovis: {err}") from err
+
+        if self.weekly_programs.due:
+            async with self._modbus_lock:
+                if not self._scan_active and not self._scan_unloading:
+                    await self.weekly_programs.async_refresh()
 
         if self._developer_mode:
             _DEV_LOGGER.info(
