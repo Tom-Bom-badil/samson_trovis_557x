@@ -633,6 +633,12 @@
       "charging_temperature_boost": {
         "name": "{component} Ladetemperatur Überhöhung"
       },
+      "parallel_pump_abort_time": {
+        "name": "{component} Zeit bis Abbruch des Pumpenparallellaufs"
+      },
+      "parallel_pump_flow_limit": {
+        "name": "{component} Vorlaufgrenze für Pumpenparallellauf"
+      },
       "storage_tank_charging_pump_lag_factor": {
         "name": "{component} Nachlauffaktor SLP"
       },
@@ -812,6 +818,12 @@
       },
       "storage_tank_charging_enabled": {
         "name": "{component} Speicherladung freigegeben"
+      },
+      "parallel_pump_operation_enabled": {
+        "name": "{component} Pumpenparallellauf (Einstellung)"
+      },
+      "circulation_during_charging": {
+        "name": "{component} Zirkulation während der Speicherladung"
       },
       "intermediate_heating_function_enabled": {
         "name": "{component} Zwischenheizen nach 20 Minuten"

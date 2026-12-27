@@ -633,6 +633,12 @@
       "charging_temperature_boost": {
         "name": "{component} charging temperature boost"
       },
+      "parallel_pump_abort_time": {
+        "name": "{component} Time before ending parallel pump operation"
+      },
+      "parallel_pump_flow_limit": {
+        "name": "{component} Flow temperature limit for parallel pump operation"
+      },
       "storage_tank_charging_pump_lag_factor": {
         "name": "{component} storage-tank-charging-pump lag-time factor"
       },
@@ -812,6 +818,12 @@
       },
       "storage_tank_charging_enabled": {
         "name": "{component} storage tank charging enabled"
+      },
+      "parallel_pump_operation_enabled": {
+        "name": "{component} Parallel pump operation (setting)"
+      },
+      "circulation_during_charging": {
+        "name": "{component} Circulation during storage charging"
       },
       "intermediate_heating_function_enabled": {
         "name": "{component} intermediate heating enabled"

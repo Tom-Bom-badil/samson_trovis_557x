@@ -393,7 +393,9 @@ def test_rk4_cleanup_contract() -> None:
         'key="rk4_intermediate_heating_function_enabled"', 1
     )[1].split("),", 1)[0]
     assert "enabled=False" not in intermediate_heating
-    assert "coordinator.device.intermediate_heating_available" in switch_source
+    assert (
+        "dhw_charging_field_supported(coordinator, description.field)" in switch_source
+    )
 
 
 def test_system_overall_status_contract() -> None:

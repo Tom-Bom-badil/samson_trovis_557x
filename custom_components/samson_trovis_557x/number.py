@@ -18,6 +18,7 @@ from trovis_modbus.metadata import NumberMetadata
 from . import (
     TrovisEntity,
     component_supports_datapoint,
+    dhw_charging_field_supported,
     ha_unit_from_number,
     require_number_metadata,
     rk1_to_rk3_indices,
@@ -408,6 +409,16 @@ _RK4_FIELDS: tuple[tuple[str, str, str], ...] = (
         "charging_temperature_boost",
     ),
     (
+        "parallel_pump_abort_time",
+        "rk4_parallel_pump_abort_time",
+        "parallel_pump_abort_time",
+    ),
+    (
+        "parallel_pump_flow_limit",
+        "rk4_parallel_pump_flow_limit",
+        "parallel_pump_flow_limit",
+    ),
+    (
         "storage_tank_charging_pump_lag_factor",
         "rk4_storage_tank_charging_pump_lag_factor",
         "storage_tank_charging_pump_lag_factor",
@@ -523,6 +534,9 @@ def _description_supported(
         }:
             return coordinator.device.two_point_control_parameters_available(index)
         return coordinator.device.control_parameters_available(index)
+
+    if description.field in {"parallel_pump_abort_time", "parallel_pump_flow_limit"}:
+        return dhw_charging_field_supported(coordinator, description.field)
 
     has_control_mode_requirement = (
         description.requires_outdoor_sensor is not None
