@@ -11,6 +11,7 @@ from homeassistant.components.number import (
     NumberMode,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from trovis_modbus.metadata import NumberMetadata
@@ -22,6 +23,7 @@ from . import (
     require_number_metadata,
     rk1_to_rk3_indices,
 )
+from .const import DOMAIN
 from .coordinator import TrovisConfigEntry, TrovisCoordinator
 
 
@@ -134,6 +136,13 @@ _CONTROLLER: tuple[TrovisNumberDescription, ...] = (
 )
 
 
+_RK1_OUTDOOR_THRESHOLDS = {
+    "outdoor_cutoff_day": "Outdoor temperature cutoff (day)",
+    "outdoor_cutoff_night": "Outdoor temperature cutoff (night)",
+    "outdoor_activation_day": "Outdoor temperature activation threshold (day)",
+}
+
+
 def _rk_number_descriptions(index: int) -> tuple[TrovisNumberDescription, ...]:
     """Return number descriptions for one heating circuit."""
     component = f"rk{index}"
@@ -160,6 +169,11 @@ def _rk_number_descriptions(index: int) -> tuple[TrovisNumberDescription, ...]:
         )
 
     return (
+        *(
+            description(field, name, requires_outdoor_sensor=True)
+            for field, name in _RK1_OUTDOOR_THRESHOLDS.items()
+            if index == 1
+        ),
         description(
             "room_setpoint_day",
             "Room setpoint day",
@@ -514,6 +528,9 @@ def _description_supported(
     if not component_supports_datapoint(component, description.field):
         return False
 
+    if description.field in _RK1_OUTDOOR_THRESHOLDS:
+        return getattr(coordinator.device, "has_rk1_outdoor_cutoffs", False) is True
+
     if description.field.startswith("control_parameter_"):
         index = int(description.component.removeprefix("rk"))
         if description.field in {
@@ -658,6 +675,21 @@ class TrovisNumber(TrovisEntity, NumberEntity):
         )
 
     @property
+    def available(self) -> bool:
+        """Hide stale thresholds if the Rk1 configuration or read layout changes."""
+        desc = self.entity_description
+        if (
+            isinstance(desc, TrovisNumberDescription)
+            and desc.field in _RK1_OUTDOOR_THRESHOLDS
+        ):
+            if (
+                not _description_supported(self.coordinator, desc)
+                or self.native_value is None
+            ):
+                return False
+        return super().available
+
+    @property
     def native_value(self) -> float | int | None:
         """Return the current value."""
         if isinstance(self.entity_description, TrovisHelperNumberDescription):
@@ -672,4 +704,10 @@ class TrovisNumber(TrovisEntity, NumberEntity):
             self.async_write_ha_state()
             return
 
-        await self._async_write_datapoint(self.entity_description.field, value)
+        field = self.entity_description.field
+        if field in _RK1_OUTDOOR_THRESHOLDS and not self.available:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="outdoor_threshold_unavailable",
+            )
+        await self._async_write_datapoint(field, value)

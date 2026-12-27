@@ -504,6 +504,15 @@
       "year": {
         "name": "Aktuelles Jahr"
       },
+      "outdoor_cutoff_day": {
+        "name": "{component} AT-Abschaltwert Tag"
+      },
+      "outdoor_cutoff_night": {
+        "name": "{component} AT-Abschaltwert Nacht"
+      },
+      "outdoor_activation_day": {
+        "name": "{component} AT-Einschaltwert Tag"
+      },
       "room_setpoint_day": {
         "name": "{component} Raumsoll Tag"
       },
@@ -862,6 +871,9 @@
     }
   },
   "exceptions": {
+    "outdoor_threshold_unavailable": {
+      "message": "Der AT-Schaltwert für Rk1 ist derzeit nicht verfügbar."
+    },
     "not_simulation_entity": {
       "message": "Die Entity {entity_id} ist kein TROVIS-Heizkurven-Simulationshelper."
     },
