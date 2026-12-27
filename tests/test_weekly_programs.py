@@ -81,15 +81,47 @@ def test_read_after_detection_and_then_hourly(weekly, device, monkeypatch):
     assert programs.values == {}
 
 
-def test_missing_topology_clears_previous_snapshot(weekly, device, monkeypatch):
+@pytest.mark.parametrize("remaining", [(), ("rk1", "dhw")])
+def test_topology_change_invalidates_and_rereads_before_hourly_poll(
+    editor, device, remaining
+):
+    programs = editor.coordinator.weekly_programs
+    read = device.async_read_weekly_program
+    read.return_value = programs.values["zp"]
+    asyncio.run(programs.async_refresh())
+    assert editor.available and not programs.due
+
+    device.weekly_program_keys = remaining
+    assert not editor.available
+    assert programs.due
+    asyncio.run(programs.async_refresh())
+    assert set(programs.values) == set(remaining)
+
+    device.weekly_program_keys = ("rk1", "dhw", "zp")
+    assert not editor.available and programs.due
+    read.return_value = SimpleNamespace(hours=0, days={"monday": []})
+    asyncio.run(programs.async_refresh())
+    assert editor.available and editor.native_value == 0
+    assert not programs.due
+
+
+def test_cancelled_refresh_discards_old_and_partial_weeks(weekly, device, monkeypatch):
     programs = weekly.WeeklyPrograms(device, True)
+    read = device.async_read_weekly_program
+    read.return_value = "old"
     asyncio.run(programs.async_refresh())
     assert programs.values
-    device.weekly_program_keys = ()
-    monkeypatch.setattr(weekly, "monotonic", lambda: programs._next_read)
+    deadline = programs._next_read
+    monkeypatch.setattr(weekly, "monotonic", lambda: deadline)
+    read.side_effect = ["partial", asyncio.CancelledError()]
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(programs.async_refresh())
+    assert not programs.values and programs.due
+    read.side_effect = None
+    read.return_value = "fresh"
     asyncio.run(programs.async_refresh())
-    assert not programs.values
-    assert device.async_read_weekly_program.await_count == 3
+    assert programs.values == dict.fromkeys(device.weekly_program_keys, "fresh")
+    assert not programs.due
 
 
 def test_timeout_stops_optional_reads(weekly, device):
@@ -167,7 +199,8 @@ class ActionError(Exception):
 
 def test_sensors_report_hours_and_day_windows(sensor_class):
     programs = SimpleNamespace(
-        values={"zp": SimpleNamespace(hours=1.25, days={"monday": ["06:00-07:15"]})}
+        keys=("zp",),
+        values={"zp": SimpleNamespace(hours=1.25, days={"monday": ["06:00-07:15"]})},
     )
     sensor = sensor_class(SimpleNamespace(weekly_programs=programs), "zp")
     assert sensor.key == "zp_weekly_program"
@@ -202,19 +235,22 @@ def editor(sensor_class, device, weekly):
     return sensor_class(coordinator, "zp")
 
 
-def test_edit_uses_cached_week_and_publishes_verified_program(editor, device):
+@pytest.mark.parametrize("unchanged", [False, True])
+def test_edit_publishes_without_postponing_normal_polls(editor, device, unchanged):
     coordinator = editor.coordinator
     original = coordinator.weekly_programs.values["zp"]
-    new = SimpleNamespace(hours=0, days={"monday": []})
+    new = original if unchanged else SimpleNamespace(hours=0, days={"monday": []})
     write = device.async_write_weekly_program_day
     write.return_value = new
-    asyncio.run(editor.async_set_weekly_program_day("monday", [], ["06:00-07:15"]))
+    windows = new.days["monday"]
+    asyncio.run(editor.async_set_weekly_program_day("monday", windows, ["06:00-07:15"]))
     write.assert_awaited_once_with(
-        "zp", "monday", [], expected=original, access_code=123
+        "zp", "monday", windows, expected=original, access_code=123
     )
-    assert editor.native_value == 0
-    assert editor.extra_state_attributes == {"monday": []}
-    coordinator.async_set_updated_data.assert_called_once_with(device)
+    assert editor.native_value == new.hours
+    assert editor.extra_state_attributes == new.days
+    coordinator.async_set_updated_data.assert_not_called()
+    coordinator.async_update_listeners.assert_called_once_with()
     device.async_read_weekly_program.assert_not_awaited()
 
 
@@ -319,16 +355,59 @@ def action(monkeypatch, sensor_class):
         "test_weekly.sensor",
         SimpleNamespace(TrovisWeeklyProgramSensor=sensor_class),
     )
+    context = object()
+
+    async def dispatch(hass, entities, method, call):
+        # Like Core, skip unavailable targets silently unless a response is required.
+        assert call.context is context
+        (key,) = call.data["entity_id"]
+        sensor = entities.get(key)
+        if sensor is None or not sensor.available:
+            if call.return_response:
+                raise ActionError(
+                    translation_domain=call.domain, translation_key="empty"
+                )
+            return
+        kwargs = {k: v for k, v in call.data.items() if k != "entity_id"}
+        await getattr(sensor, method)(**kwargs)
+
     env = dict(
         __package__="test_weekly",
         ServiceValidationError=ActionError,
         DOMAIN="samson_trovis_557x",
-        ServiceCall=object,
-        Any=object,
+        ServiceCall=SimpleNamespace,
+        service=SimpleNamespace(entity_service_call=dispatch),
+        entity_platform=SimpleNamespace(
+            async_get_platforms=lambda hass, _: hass.platforms
+        ),
         ATTR_ENTITY_ID="entity_id",
     )
     exec(compile(ast.Module(body=nodes, type_ignores=[]), "<service>", "exec"), env)
-    return env[nodes[0].name]
+
+    async def run(entity, call):
+        entities = {entity.entity_id: entity} if entity is not None else {}
+        call.hass = SimpleNamespace(platforms=[SimpleNamespace(entities=entities)])
+        call.context = context
+        call.domain = env["DOMAIN"]
+        call.service = "set_weekly_program_day"
+        await env[nodes[0].name](call)
+
+    return run
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_service_rejects_unavailable_or_missing_target(action, editor, device, missing):
+    data = dict(
+        entity_id=[editor.entity_id],
+        day="monday",
+        expected=["06:00-07:15"],
+        windows=[],
+        confirm=True,
+    )
+    editor.coordinator.weekly_programs.values.clear()
+    with pytest.raises(ActionError, match="empty"):
+        asyncio.run(action(None if missing else editor, SimpleNamespace(data=data)))
+    device.async_write_weekly_program_day.assert_not_awaited()
 
 
 def test_service_requires_one_explicit_target_and_confirmation(action, editor, device):
@@ -342,7 +421,7 @@ def test_service_requires_one_explicit_target_and_confirmation(action, editor, d
     for bad in (
         dict(entity_id=[editor.entity_id, "sensor.other"]),
         dict(entity_id="all"),
-        dict(entity_id="sensor.other"),
+        dict(entity_id=["sensor.other"]),
         dict(device_id=["test"]),
         dict(area_id=["test"]),
         dict(confirm=False),
@@ -352,7 +431,11 @@ def test_service_requires_one_explicit_target_and_confirmation(action, editor, d
         with pytest.raises(ActionError):
             asyncio.run(action(editor, SimpleNamespace(data=data | bad)))
     with pytest.raises(ActionError):
-        asyncio.run(action(object(), SimpleNamespace(data=data)))
+        asyncio.run(
+            action(
+                SimpleNamespace(entity_id=editor.entity_id), SimpleNamespace(data=data)
+            )
+        )
     device.async_write_weekly_program_day.assert_not_awaited()
     asyncio.run(action(editor, SimpleNamespace(data=data)))
     device.async_write_weekly_program_day.assert_awaited_once()
@@ -362,7 +445,10 @@ def test_weekly_service_contract():
     name = "set_weekly_program_day"
     init = (COMPONENT / "__init__.py").read_text()
     assert f'SERVICE_SET_WEEKLY_PROGRAM_DAY = "{name}"' in init
-    assert "func=_async_set_weekly_program_day" in init
+    assert (
+        "hass.services.async_register(DOMAIN, SERVICE_SET_WEEKLY_PROGRAM_DAY, "
+        "_async_set_weekly_program_day," in ast.unparse(ast.parse(init))
+    )
     yaml = (COMPONENT / "services.yaml").read_text().split(f"{name}:")[1]
     fields = {"day", "windows", "expected", "confirm"}
     for field in fields:

@@ -19,6 +19,7 @@ from homeassistant.exceptions import (
 from homeassistant.helpers import (
     config_validation as cv,
     device_registry as dr,
+    entity_platform,
     service,
 )
 from homeassistant.helpers.entity import DeviceInfo, async_generate_entity_id
@@ -641,28 +642,46 @@ async def _async_reset_simulation(
     await entity.async_reset_simulation()
 
 
-async def _async_set_weekly_program_day(
-    entity: Any,
-    service_call: ServiceCall,
-) -> None:
-    """Prevent a broad HA target from editing several programs at once."""
+async def _async_set_weekly_program_day(call: ServiceCall) -> None:
+    """Require one explicit weekly sensor and a confirmed edit."""
     from .sensor import TrovisWeeklyProgramSensor
 
-    data = service_call.data
+    data = dict(call.data)
+    targets = data.get(ATTR_ENTITY_ID)
     if (
-        not isinstance(entity, TrovisWeeklyProgramSensor)
-        or set(data) != {ATTR_ENTITY_ID, "day", "windows", "expected", "confirm"}
-        or data[ATTR_ENTITY_ID] not in (entity.entity_id, [entity.entity_id])
+        set(data) != {ATTR_ENTITY_ID, "day", "windows", "expected", "confirm"}
+        or not isinstance(targets, list)
+        or len(targets) != 1
     ):
         raise ServiceValidationError(
             translation_domain=DOMAIN, translation_key="weekly_program_target"
         )
-    if data["confirm"] is not True:
+    if data.pop("confirm") is not True:
         raise ServiceValidationError(
             translation_domain=DOMAIN, translation_key="weekly_program_confirm"
         )
-    await entity.async_set_weekly_program_day(
-        data["day"], data["windows"], data["expected"]
+
+    target = targets[0]
+    entities = {}
+    for platform in entity_platform.async_get_platforms(call.hass, DOMAIN):
+        sensor = platform.entities.get(target)
+        if isinstance(sensor, TrovisWeeklyProgramSensor):
+            entities[target] = sensor
+            break
+    # Keep Core's entity permissions and context. Request a response internally
+    # so a missing or unavailable entity raises instead of silently doing nothing.
+    await service.entity_service_call(
+        call.hass,
+        entities,
+        "async_set_weekly_program_day",
+        ServiceCall(
+            hass=call.hass,
+            domain=call.domain,
+            service=call.service,
+            data=data,
+            context=call.context,
+            return_response=True,
+        ),
     )
 
 
@@ -690,18 +709,18 @@ async def async_setup(
         schema=None,
         func=_async_reset_simulation,
     )
-    service.async_register_platform_entity_service(
-        hass,
+    hass.services.async_register(
         DOMAIN,
         SERVICE_SET_WEEKLY_PROGRAM_DAY,
-        entity_domain="sensor",
-        schema={
-            vol.Required("day"): vol.In(WEEKDAYS),
-            vol.Required("windows"): [str],
-            vol.Required("expected"): [str],
-            vol.Required("confirm"): bool,
-        },
-        func=_async_set_weekly_program_day,
+        _async_set_weekly_program_day,
+        schema=cv.make_entity_service_schema(
+            {
+                vol.Required("day"): vol.In(WEEKDAYS),
+                vol.Required("windows"): [str],
+                vol.Required("expected"): [str],
+                vol.Required("confirm"): bool,
+            }
+        ),
     )
     return True
 

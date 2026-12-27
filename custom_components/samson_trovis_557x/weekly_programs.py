@@ -33,6 +33,7 @@ class WeeklyPrograms:
         self.values: dict[str, WeeklyProgram] = {}
         self._next_read = 0.0
         self._rejected: set[str] = set()
+        self._last_keys = self.keys
 
     @property
     def keys(self) -> tuple[str, ...]:
@@ -45,7 +46,9 @@ class WeeklyPrograms:
 
     @property
     def due(self) -> bool:
-        return self.enabled and monotonic() >= self._next_read
+        return self.enabled and (
+            monotonic() >= self._next_read or self.keys != self._last_keys
+        )
 
     def invalidate(self, key: str) -> None:
         """Stop serving an uncertain schedule and retry on the next poll."""
@@ -63,17 +66,17 @@ class WeeklyPrograms:
             self.invalidate(key)
 
     async def async_refresh(self) -> None:
-        """Read at most once an hour under the coordinator's Modbus lock."""
+        """Refresh hourly and on topology changes under the Modbus lock."""
         if not self.due:
             return
-        if not (keys := self.keys):
-            self.values = {}
-            return
-        self._next_read = monotonic() + 3600
         values = {}
-        for key in keys:
+        for key in self.keys:
             try:
                 values[key] = await self.device.async_read_weekly_program(key)
+            except asyncio.CancelledError:
+                self.values.clear()
+                self._next_read = 0.0
+                raise
             except (ModbusError, OSError, ValueError) as err:
                 _LOGGER.warning("Cannot read %s weekly program: %s", key, err)
                 # Illegal function/address/value: skip just this program until
@@ -83,3 +86,5 @@ class WeeklyPrograms:
                 if isinstance(err, TimeoutError):
                     break  # The shared unit already retries timeouts.
         self.values = values
+        self._last_keys = self.keys
+        self._next_read = monotonic() + 3600

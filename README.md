@@ -45,7 +45,8 @@ With a compatible `trovis-modbus` version and firmware newer than 1.85,
 for available heating circuits, domestic hot water and circulation.
 The option is off by default. When enabled, the integration reads the
 [weekly programs](https://github.com/Tom-Bom-badil/samson_trovis_557x/wiki/Zeitsteuerungsprogramme)
-hourly during normal polling. Each sensor shows scheduled hours per week. Its
+hourly and when the set of available programs changes.
+Each sensor shows scheduled hours per week. Its
 `monday` through `sunday` attributes list local time windows such as
 `06:00-22:00`. Overrides and holidays may change actual operating times.
 
@@ -69,9 +70,10 @@ data:
   confirm: true
 ```
 
-The controller's week must still match the sensor snapshot. After an
-edit, check the sensor and turn write access off. If verification fails,
-the integration tries to read the affected week again. Check the controller
+The action fails if the sensor is missing or unavailable, or if the
+controller's week no longer matches the sensor snapshot. After an edit,
+check the sensor and turn write access off. If verification fails, the
+integration tries to read the affected week again. Check the controller
 before retrying an unconfirmed change.
 
 ## 👉 Supported controllers

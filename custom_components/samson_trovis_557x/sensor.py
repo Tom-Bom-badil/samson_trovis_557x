@@ -1204,8 +1204,11 @@ class TrovisWeeklyProgramSensor(TrovisEntity, SensorEntity):
 
     @property
     def available(self) -> bool:
+        programs = self.coordinator.weekly_programs
         return (
-            super().available and self._key in self.coordinator.weekly_programs.values
+            super().available
+            and self._key in programs.keys
+            and self._key in programs.values
         )
 
     @property
@@ -1236,7 +1239,6 @@ class TrovisWeeklyProgramSensor(TrovisEntity, SensorEntity):
                 or entry.disabled_by is not None
                 or entry.runtime_data is not coordinator
                 or entry.options.get(CONF_READ_WEEKLY_PROGRAMS) is not True
-                or self._key not in programs.keys
                 or not callable(getattr(device, "async_write_weekly_program_day", None))
             ):
                 raise ServiceValidationError(
@@ -1294,7 +1296,7 @@ class TrovisWeeklyProgramSensor(TrovisEntity, SensorEntity):
                     translation_key="weekly_program_unconfirmed",
                 ) from err
             programs.values[self._key] = updated
-        coordinator.async_set_updated_data(device)
+        coordinator.async_update_listeners()
 
 
 class TrovisModbusAddressScanSensor(TrovisEntity, SensorEntity):
