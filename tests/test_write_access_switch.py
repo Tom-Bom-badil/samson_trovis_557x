@@ -56,7 +56,14 @@ def switch():
     coordinator = _load_methods(
         "coordinator.py",
         "TrovisCoordinator",
-        {"writing_enabled", "revoke_write_access", "async_modbus_write_guard"},
+        {
+            "writing_enabled",
+            "revoke_write_access",
+            "_revoke_device_writing",
+            "async_modbus_write_guard",
+            "_async_bus_guard",
+            "async_stop_scan_for_unload",
+        },
     )()
     entity = _load_methods(
         "switch.py",
@@ -68,6 +75,7 @@ def switch():
     coordinator.local_write_lock = False
     coordinator._scan_unloading = False
     coordinator._scan_active = False
+    coordinator._scan_task = None
     coordinator._write_generation = coordinator._granted_generation = 0
     coordinator._write_access_timeout = 1
     coordinator._write_reset_pending = False
@@ -139,8 +147,9 @@ def test_local_only_off_does_not_wait_or_touch_bus(switch, has_revoke):
             with pytest.raises(HomeAssistantError):
                 async with co.async_modbus_write_guard(action=action):
                     pytest.fail("write after local OFF")
-        co.device.writing_enabled = True
-        co.device.async_enable_writing = AsyncMock()
+        co.device.async_enable_writing = AsyncMock(
+            side_effect=lambda **kwargs: setattr(co.device, "writing_enabled", True)
+        )
         await switch.async_turn_on()
         assert switch.is_on
         assert not switch.extra_state_attributes
@@ -177,7 +186,7 @@ def test_reload_prevents_queued_mode_writes_from_previous_options(switch):
             pending = asyncio.create_task(change_mode())
             await asyncio.sleep(0)
             co._scan_unloading = True
-        with pytest.raises(HomeAssistantError, match="unloading"):
+        with pytest.raises(HomeAssistantError, match="unload"):
             await pending
 
     asyncio.run(run())
@@ -350,5 +359,96 @@ def test_stalled_access_change_releases_bus(switch, enable, caplog):
         assert not co._modbus_lock.locked()
         async with co.async_modbus_write_guard(action="mode"):
             assert co._modbus_lock.locked()
+
+    asyncio.run(asyncio.wait_for(run(), 1))
+
+
+@pytest.mark.parametrize("has_revoke", [False, True])
+def test_unload_revokes_immediately_and_drains_current_write(switch, has_revoke):
+    """Stop admitting work before waiting for the last owner of the bus."""
+    co = switch.coordinator
+    if has_revoke:
+        co.device.revoke_local_writing = Mock()
+
+    async def run():
+        async with co.async_modbus_write_guard():
+            unload = asyncio.create_task(co.async_stop_scan_for_unload())
+            await asyncio.sleep(0)
+            assert not switch.is_on and co.published == [False]
+            assert not unload.done()
+            if has_revoke:
+                co.device.revoke_local_writing.assert_called_once_with()
+            with pytest.raises(HomeAssistantError, match="unload"):
+                async with co.async_modbus_write_guard(action="mode"):
+                    pytest.fail("unloading must block exempt mode writes too")
+        assert await unload
+        assert not co._modbus_lock.locked()
+
+    asyncio.run(asyncio.wait_for(run(), 1))
+
+
+def test_unload_timeout_preserves_active_lock_and_closed_gate(switch, monkeypatch):
+    co = switch.coordinator
+    timeout = asyncio.timeout
+    monkeypatch.setattr(asyncio, "timeout", lambda _: timeout(0.01))
+
+    async def run():
+        async with co._modbus_lock:
+            assert await co.async_stop_scan_for_unload() is False
+            assert not switch.is_on and co._modbus_lock.locked()
+        assert await co.async_stop_scan_for_unload() is True
+
+    asyncio.run(asyncio.wait_for(run(), 1))
+
+
+def test_reenable_publishes_revocation_while_waiting_for_poll(switch):
+    co = switch.coordinator
+    co.device.async_enable_writing = AsyncMock()
+
+    async def run():
+        async with co._modbus_lock:
+            enable = asyncio.create_task(switch.async_turn_on())
+            await asyncio.sleep(0)
+            assert not switch.is_on
+            assert co.published == [False]
+        await enable
+        assert co.published == [False, True]
+
+    asyncio.run(asyncio.wait_for(run(), 1))
+
+
+@pytest.mark.parametrize("drained", [False, True])
+def test_failed_unload_never_restores_stale_access(switch, drained):
+    """Keep the former entry closed even if some platforms cannot unload."""
+    tree = ast.parse((_COMPONENT / "__init__.py").read_text(encoding="utf-8"))
+    tree.body = [
+        n
+        for n in tree.body
+        if isinstance(n, ast.ImportFrom)
+        and n.module == "__future__"
+        or isinstance(n, ast.AsyncFunctionDef)
+        and n.name == "async_unload_entry"
+    ]
+    ns = {"PLATFORMS": ()}
+    exec(compile(tree, "__init__.py", "exec"), ns)
+    unload = AsyncMock(return_value=False)
+    hass = SimpleNamespace(
+        config_entries=SimpleNamespace(async_unload_platforms=unload)
+    )
+    co = switch.coordinator
+    entry = SimpleNamespace(runtime_data=co)
+
+    async def run():
+        if not drained:
+            co.async_stop_scan_for_unload = AsyncMock(return_value=False)
+        assert not await ns["async_unload_entry"](hass, entry)
+        if not drained:
+            unload.assert_not_awaited()
+            return
+        unload.assert_awaited_once()
+        assert co.device.writing_enabled  # older library without local revoke
+        assert not switch.is_on
+        with pytest.raises(HomeAssistantError, match="unload"):
+            await switch.async_turn_on()
 
     asyncio.run(asyncio.wait_for(run(), 1))

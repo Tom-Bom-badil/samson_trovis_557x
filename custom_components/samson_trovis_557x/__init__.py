@@ -838,7 +838,8 @@ async def async_unload_entry(
     entry: ConfigEntry[TrovisCoordinator],
 ) -> bool:
     """Unload a Trovis 557x config entry."""
-    await entry.runtime_data.async_stop_scan_for_unload()
+    if not await entry.runtime_data.async_stop_scan_for_unload():
+        return False
     return await hass.config_entries.async_unload_platforms(
         entry,
         PLATFORMS,
