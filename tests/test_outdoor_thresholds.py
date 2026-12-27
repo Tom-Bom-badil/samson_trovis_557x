@@ -42,12 +42,21 @@ def platform():
     metadata = SimpleNamespace(
         writable=True, number=SimpleNamespace(min_value=-20, max_value=5, step=0.1)
     )
+
+    class Entity:
+        available = True
+
+        def __init__(self, coordinator, *args, **kwargs):
+            self.coordinator = coordinator
+            self._subsystem = coordinator.device.rk1
+
     namespace = dict(
         metadata=metadata,
+        require_number_metadata=lambda component, field: metadata.number,
         require_datapoint_metadata=lambda component, field: metadata,
         TrovisNumberDescription=SimpleNamespace,
         TrovisHelperNumberDescription=type("Helper", (), {}),
-        TrovisEntity=type("Entity", (), {"available": True}),
+        TrovisEntity=Entity,
         NumberEntity=object,
         DOMAIN="samson_trovis_557x",
         HomeAssistantError=lambda **kw: RuntimeError(kw["translation_key"]),
@@ -86,6 +95,34 @@ def test_only_declared_rk1_thresholds_are_offered(platform):
         for field, desc in descriptions.items()
         if platform._description_supported(coordinator, desc)
     } == {"outdoor_cutoff_day", "outdoor_activation_day"}
+
+
+@pytest.mark.parametrize("field", FIELDS)
+@pytest.mark.parametrize("step", [0.1, 0.5, 1])
+def test_threshold_step_is_independent_of_read_and_write_precision(
+    platform, field, step
+):
+    """Display the advertised step without rounding reports or service values."""
+    desc = next(d for d in platform._rk_number_descriptions(1) if d.field == field)
+    desc.native_unit_of_measurement = "°C"
+    desc.device_class = "temperature"
+    platform.metadata.number.step = step
+    measured = -15.2 if field == "outdoor_activation_day" else 2.3
+    requested = -15.1 if measured < 0 else 2.1
+    device = SimpleNamespace(rk1={field}, has_rk1_outdoor_cutoffs=True)
+    entity = platform.TrovisNumber(SimpleNamespace(device=device), desc)
+    entity._subsystem = SimpleNamespace(**{field: measured})
+    assert entity._attr_native_step == step
+    assert entity.native_value == measured
+    entity._async_write_datapoint = AsyncMock()
+    if step == 0.1:
+        asyncio.run(entity.async_set_native_value(requested))
+    else:
+        entity._async_write_datapoint.side_effect = RuntimeError("invalid step")
+        with pytest.raises(RuntimeError, match="invalid step"):
+            asyncio.run(entity.async_set_native_value(requested))
+        assert entity.native_value == measured
+    entity._async_write_datapoint.assert_awaited_once_with(field, requested)
 
 
 def test_threshold_requires_writable_numeric_limits(platform):
