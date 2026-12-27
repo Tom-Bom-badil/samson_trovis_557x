@@ -146,11 +146,12 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
         action: Literal["write", "enable", "disable", "mode"] = "write",
     ) -> AsyncIterator[None]:
         """Serialize writes and invalidate queued work as soon as OFF arrives."""
-        if action == "disable" and self._write_reset_pending:
-            raise HomeAssistantError("TROVIS write access reset in progress")
         if action in ("enable", "disable"):
             self._write_generation += 1
         if action == "disable":
+            # Even a duplicate OFF must supersede an intervening ON.
+            if self._write_reset_pending:
+                raise HomeAssistantError("TROVIS write access reset in progress")
             self.async_update_listeners()
         generation = self._write_generation
 

@@ -167,6 +167,30 @@ def test_rejected_enable_masks_previous_device_grant(switch):
     assert not switch.is_on
 
 
+def test_duplicate_off_supersedes_intervening_enable(switch):
+    """OFF, ON, OFF during a poll must leave the gate closed with one reset."""
+    co = switch.coordinator
+    co.device.async_disable_writing = AsyncMock()
+    co.device.async_enable_writing = AsyncMock()
+
+    async def run():
+        async with co._modbus_lock:
+            off = asyncio.create_task(switch.async_turn_off())
+            await asyncio.sleep(0)
+            on = asyncio.create_task(switch.async_turn_on())
+            await asyncio.sleep(0)
+            with pytest.raises(HomeAssistantError, match="reset in progress"):
+                await switch.async_turn_off()
+        await off
+        with pytest.raises(HomeAssistantError, match="changed while waiting"):
+            await on
+        co.device.async_disable_writing.assert_awaited_once()
+        co.device.async_enable_writing.assert_not_awaited()
+        assert not switch.is_on
+
+    asyncio.run(run())
+
+
 def test_waiting_reset_expires_without_sending_or_releasing_poll_lock(switch):
     co = switch.coordinator
     co.device.async_disable_writing = AsyncMock()
