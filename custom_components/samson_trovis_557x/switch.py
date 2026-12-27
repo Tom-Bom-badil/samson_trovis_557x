@@ -224,10 +224,7 @@ def _rk4_switch_descriptions(
 ) -> tuple[TrovisSwitchDescription, ...]:
     """Bind the existing F07 switch to the library-selected field only."""
     field = getattr(coordinator.device, "intermediate_heating_field", None)
-    if (
-        not coordinator.device.intermediate_heating_available
-        or field != "intermediate_heating_operation"
-    ):
+    if field != "intermediate_heating_operation":
         return _RK4
     return tuple(
         replace(desc, field=field)

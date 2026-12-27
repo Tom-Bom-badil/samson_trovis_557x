@@ -191,6 +191,7 @@ def test_intermediate_heating_selects_one_address_with_stable_identity():
 
     (primary,) = selected()
     assert primary.field == PRIMARY
+    device.intermediate_heating_available = False  # CL407 unavailable to legacy clients
     device.intermediate_heating_field = MIRROR
     assert not platform._switch_description_supported(coordinator, primary)
     (fallback,) = selected()
@@ -199,7 +200,11 @@ def test_intermediate_heating_selects_one_address_with_stable_identity():
     assert fallback.translation_key == primary.translation_key == PRIMARY
     device.intermediate_heating_field = None
     assert not selected()
+    device.intermediate_heating_available = True
+    assert not selected()  # An explicit None must never fall back to CL407.
     device.intermediate_heating_field = PRIMARY
+    assert selected() == [primary]
+    del device.intermediate_heating_field
     device.intermediate_heating_available = False
     assert not selected()
 
