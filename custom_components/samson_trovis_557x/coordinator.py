@@ -34,6 +34,7 @@ from .const import (
     CONF_ACCESS_CODE,
     CONF_EXCLUDED_COILS,
     CONF_EXCLUDED_REGISTERS,
+    CONF_LOCAL_WRITE_LOCK,
     DOMAIN,
     SCAN_INTERVAL,
 )
@@ -77,6 +78,7 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
         self._developer_mode = developer_mode
         self._exclusion_reload_pending = False
         self._modbus_lock = asyncio.Lock()
+        self.local_write_lock = entry.options.get(CONF_LOCAL_WRITE_LOCK) is True
         self._write_generation = 0
         self._granted_generation: int | None = None
         self._write_reset_pending = False
@@ -139,6 +141,14 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
             and self.device.writing_enabled
         )
 
+    def revoke_write_access(self) -> None:
+        """Close the HA gate immediately, even on older library versions."""
+        self._write_generation += 1
+        revoke = getattr(self.device, "revoke_local_writing", None)
+        if callable(revoke):
+            revoke()
+        self.async_update_listeners()
+
     @asynccontextmanager
     async def async_modbus_write_guard(
         self,
@@ -146,16 +156,18 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
         action: Literal["write", "enable", "disable", "mode"] = "write",
     ) -> AsyncIterator[None]:
         """Serialize writes and invalidate queued work as soon as OFF arrives."""
-        if action in ("enable", "disable"):
+        # Local-only installations must also gate external modes and AUTARK.
+        if action == "mode" and self.local_write_lock:
+            action = "write"
+        if action == "enable":
             self._write_generation += 1
-        if action == "disable":
-            # Even a duplicate OFF must supersede an intervening ON.
-            if self._write_reset_pending:
-                raise HomeAssistantError("TROVIS write access reset in progress")
-            self.async_update_listeners()
+        if action == "disable" and self._write_reset_pending:
+            raise HomeAssistantError("TROVIS write access reset in progress")
         generation = self._write_generation
 
         def check() -> None:
+            if self._scan_unloading:
+                raise HomeAssistantError("TROVIS is unloading")
             if self._scan_active:
                 raise HomeAssistantError(
                     "TROVIS datapoint scan is running; writing is paused"

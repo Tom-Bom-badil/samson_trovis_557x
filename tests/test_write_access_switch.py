@@ -8,7 +8,7 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -56,14 +56,17 @@ def switch():
     coordinator = _load_methods(
         "coordinator.py",
         "TrovisCoordinator",
-        {"writing_enabled", "async_modbus_write_guard"},
+        {"writing_enabled", "revoke_write_access", "async_modbus_write_guard"},
     )()
     entity = _load_methods(
         "switch.py",
         "TrovisWriteAccessSwitch",
-        {"is_on", "async_turn_on", "async_turn_off"},
+        {"is_on", "async_turn_on", "async_turn_off", "extra_state_attributes"},
     )()
     entity.coordinator = coordinator
+    entity._last_disable_result = None
+    coordinator.local_write_lock = False
+    coordinator._scan_unloading = False
     coordinator._scan_active = False
     coordinator._write_generation = coordinator._granted_generation = 0
     coordinator._write_access_timeout = 1
@@ -98,7 +101,10 @@ def test_turn_off_publishes_local_state_and_warns_only_if_unconfirmed(
         asyncio.run(switch.async_turn_off())
 
     device.async_disable_writing.assert_awaited_once()
-    assert coordinator.published == [False]
+    assert coordinator.published == ([False, False] if confirmed else [False])
+    assert switch.extra_state_attributes["last_disable_result"] == (
+        "controller_confirmed" if confirmed else "unconfirmed"
+    )
     if confirmed:
         assert not caplog.records
     else:
@@ -106,6 +112,103 @@ def test_turn_off_publishes_local_state_and_warns_only_if_unconfirmed(
         assert "did not confirm resetting TROVIS write access" in caplog.text
         assert "disabling the HA write gate only" in caplog.text
         assert "private diagnostic" not in caplog.text
+
+
+@pytest.mark.parametrize("has_revoke", [False, True])
+def test_local_only_off_does_not_wait_or_touch_bus(switch, has_revoke):
+    co = switch.coordinator
+    co.local_write_lock = True
+    co.device.async_disable_writing = AsyncMock()
+    if has_revoke:
+        co.device.revoke_local_writing = Mock(
+            side_effect=lambda: setattr(co.device, "writing_enabled", False)
+        )
+
+    async def run():
+        async with co._modbus_lock:
+            await asyncio.wait_for(switch.async_turn_off(), 1)
+            assert not switch.is_on
+            assert co.published == [False]
+        co.device.async_disable_writing.assert_not_called()
+        assert switch.extra_state_attributes["last_disable_result"] == "local_only"
+        if has_revoke:
+            co.device.revoke_local_writing.assert_called_once_with()
+        else:
+            assert co.device.writing_enabled
+        for action in ("write", "mode"):
+            with pytest.raises(HomeAssistantError):
+                async with co.async_modbus_write_guard(action=action):
+                    pytest.fail("write after local OFF")
+        co.device.writing_enabled = True
+        co.device.async_enable_writing = AsyncMock()
+        await switch.async_turn_on()
+        assert switch.is_on
+        assert not switch.extra_state_attributes
+        co.device.async_enable_writing.assert_awaited_once()
+        async with co.async_modbus_write_guard(action="mode"):
+            assert co._modbus_lock.locked()
+
+    asyncio.run(run())
+
+
+def test_enable_attempt_clears_previous_confirmation(switch):
+    co = switch.coordinator
+    co.device.async_disable_writing = AsyncMock()
+    co.device.async_enable_writing = AsyncMock(side_effect=TrovisWriteAccessError)
+    assert not switch.extra_state_attributes
+    asyncio.run(switch.async_turn_off())
+    assert switch.extra_state_attributes == {
+        "last_disable_result": "controller_confirmed"
+    }
+    with pytest.raises(HomeAssistantError):
+        asyncio.run(switch.async_turn_on())
+    assert not switch.extra_state_attributes
+
+
+def test_reload_prevents_queued_mode_writes_from_previous_options(switch):
+    co = switch.coordinator
+
+    async def change_mode():
+        async with co.async_modbus_write_guard(action="mode"):
+            pytest.fail("stale mode change after reload")
+
+    async def run():
+        async with co._modbus_lock:
+            pending = asyncio.create_task(change_mode())
+            await asyncio.sleep(0)
+            co._scan_unloading = True
+        with pytest.raises(HomeAssistantError, match="unloading"):
+            await pending
+
+    asyncio.run(run())
+
+
+def test_local_only_off_invalidates_late_enable_and_queued_mode(switch):
+    co = switch.coordinator
+    co.local_write_lock = True
+
+    async def change_mode():
+        async with co.async_modbus_write_guard(action="mode"):
+            pytest.fail("queued mode change after local OFF")
+
+    async def run():
+        async with co._modbus_lock:
+            queued = asyncio.create_task(change_mode())
+            await asyncio.sleep(0)
+            await switch.async_turn_off()
+        with pytest.raises(HomeAssistantError):
+            await queued
+
+        async def late_enable(**kwargs):
+            await switch.async_turn_off()
+            co.device.writing_enabled = True
+
+        co.device.async_enable_writing = late_enable
+        with pytest.raises(HomeAssistantError):
+            await switch.async_turn_on()
+        assert not switch.is_on
+
+    asyncio.run(asyncio.wait_for(run(), 1))
 
 
 def test_off_invalidates_queued_writes_and_enables(switch):

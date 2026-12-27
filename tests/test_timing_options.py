@@ -22,6 +22,7 @@ OPTION_KEYS = {
     "modbus_timeout",
     "modbus_connect_delay",
     "modbus_message_spacing",
+    "local_write_lock",
 }
 
 
@@ -133,6 +134,7 @@ def test_options_flow_keeps_unrelated_options(timing):
         NumberSelector=lambda config: config,
         NumberSelectorConfig=dict,
         NumberSelectorMode=SimpleNamespace(BOX="box"),
+        CONF_LOCAL_WRITE_LOCK="local_write_lock",
     )
     exec(compile(code, "<options flow>", "exec"), namespace)
     flow = namespace["TrovisOptionsFlow"]()
@@ -146,7 +148,9 @@ def test_options_flow_keeps_unrelated_options(timing):
     flow.config_entry = SimpleNamespace(options=existing)
     form = asyncio.run(flow.async_step_init())
     assert form["step_id"] == "init"
+    assert form["data_schema"][("local_write_lock", False)] is bool
     assert dict(form["data_schema"].keys()) == {
+        "local_write_lock": False,
         "scan_interval": 25,
         "modbus_timeout": 5.0,
         "modbus_connect_delay": 0.0,
@@ -155,6 +159,7 @@ def test_options_flow_keeps_unrelated_options(timing):
     assert all(
         selector["unit_of_measurement"] == "s"
         for selector in form["data_schema"].values()
+        if selector is not bool
     )
     submitted = {
         "scan_interval": 15,
@@ -165,6 +170,11 @@ def test_options_flow_keeps_unrelated_options(timing):
     result = asyncio.run(flow.async_step_init(submitted))
     assert result["data"] == {**existing, **submitted}
     assert existing["scan_interval"] == 25
+    saved = asyncio.run(flow.async_step_init({**submitted, "local_write_lock": True}))
+    flow.config_entry.options = saved["data"]
+    assert saved["data"] == {**existing, **submitted, "local_write_lock": True}
+    updated = asyncio.run(flow.async_step_init())
+    assert ("local_write_lock", True) in updated["data_schema"]
     invalid = asyncio.run(flow.async_step_init({**submitted, "modbus_timeout": 0}))
     assert invalid["errors"] == {"base": "invalid_timing"}
 

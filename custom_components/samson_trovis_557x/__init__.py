@@ -543,7 +543,7 @@ class TrovisEntity(CoordinatorEntity["TrovisCoordinator"]):
         await self.coordinator.async_request_refresh()
 
     async def _async_set_operating_mode(self, value: object) -> None:
-        """Set one external operating mode without the HA write-access gate."""
+        """Set one external operating mode using the configured access policy."""
         from trovis_modbus import (
             TrovisValueValidationError,
             TrovisWriteAccessDisabledError,
