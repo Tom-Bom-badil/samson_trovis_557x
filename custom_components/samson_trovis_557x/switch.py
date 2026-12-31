@@ -261,7 +261,10 @@ async def async_setup_entry(
     """Set up Trovis switch entities."""
     coordinator = entry.runtime_data
 
-    entities: list[SwitchEntity] = [TrovisWriteAccessSwitch(coordinator)]
+    entities: list[SwitchEntity] = [
+        TrovisWriteAccessSwitch(coordinator),
+        TrovisExtendedDiagnosticsSwitch(coordinator),
+    ]
     if coordinator.device.model == 5578:
         entities.extend(
             TrovisHeatMeterEnableSwitch(coordinator, index) for index in (1, 2, 3)
@@ -326,6 +329,41 @@ class TrovisWriteAccessSwitch(TrovisEntity, SwitchEntity):
             )
 
         self.coordinator.async_set_updated_data(self.coordinator.device)
+
+
+class TrovisExtendedDiagnosticsSwitch(TrovisEntity, SwitchEntity):
+    """Session-local opt-in for extended diagnostics; never writes to the controller."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = True
+
+    def __init__(self, coordinator: TrovisCoordinator) -> None:
+        super().__init__(coordinator, "extended_diagnostics", "controller", "switch")
+
+    @property
+    def available(self) -> bool:
+        """Keep the local switch usable even when the controller is offline."""
+        return True
+
+    @property
+    def is_on(self) -> bool:
+        """Return the HA-session-local opt-in, not a controller state."""
+        return self.coordinator.extended_diagnostics_enabled
+
+    async def async_added_to_hass(self) -> None:
+        """Update together with the other diagnostics-related entities."""
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self.coordinator.register_diagnostics_listener(self.async_write_ha_state)
+        )
+
+    async def async_turn_on(self, **kwargs: object) -> None:
+        """Enable extended diagnostics without scheduling any extra reads."""
+        await self.coordinator.async_set_extended_diagnostics_enabled(True)
+
+    async def async_turn_off(self, **kwargs: object) -> None:
+        """Disable extended diagnostics and the associated query controls."""
+        await self.coordinator.async_set_extended_diagnostics_enabled(False)
 
 
 class TrovisHeatMeterEnableSwitch(TrovisEntity, SwitchEntity):

@@ -132,8 +132,8 @@
       "controller_model_code": {
         "name": "Regler: Modellcode"
       },
-      "diagnostics": {
-        "name": "Diagnose"
+      "extended_diagnostics": {
+        "name": "Erweiterte Diagnose - Werte"
       },
       "controller_firmware": {
         "name": "Regler: Firmware"
@@ -768,6 +768,9 @@
       }
     },
     "switch": {
+      "extended_diagnostics": {
+        "name": "Erweiterte Diagnose"
+      },
       "heat_meter_enabled": {
         "name": "WMZ{index} aktivieren"
       },

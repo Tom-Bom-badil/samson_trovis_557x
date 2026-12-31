@@ -31,6 +31,7 @@ from trovis_modbus.metadata import EnumMetadata, NumberMetadata
 
 from . import (
     TrovisEntity,
+    async_setup_extended_diagnostics_entities,
     component_supports_datapoint,
     ha_unit_from_number,
     read_software_versions,
@@ -916,10 +917,18 @@ async def async_setup_entry(
         entities.append(TrovisDomesticHotWaterSimulationSensor(coordinator))
     entities.append(TrovisModbusAddressScanSensor(coordinator))
     software_versions = await hass.async_add_executor_job(read_software_versions)
-    entities.append(TrovisDiagnosticsSensor(coordinator, software_versions))
     async_add_entities(entities)
     entry.async_on_unload(statistics_manager.stop)
     statistics_manager.start()
+    await async_setup_extended_diagnostics_entities(
+        hass,
+        entry,
+        {
+            "extended_diagnostics": lambda: TrovisExtendedDiagnosticsSensor(
+                coordinator, software_versions
+            )
+        },
+    )
 
     if not pending:
         return
@@ -1181,25 +1190,45 @@ class TrovisSensor(TrovisEntity, SensorEntity):
         return {"month": value.month, "day": value.day}
 
 
-class TrovisDiagnosticsSensor(TrovisEntity, SensorEntity):
-    """Expose local diagnostic metadata independently of controller polling."""
+class TrovisExtendedDiagnosticsSensor(TrovisEntity, SensorEntity):
+    """Expose opt-in diagnostic metadata independently of poll success."""
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_entity_registry_enabled_default = True
+    _unrecorded_attributes = frozenset({"summary"})
 
     def __init__(
         self,
         coordinator: TrovisCoordinator,
         software_versions: dict[str, str | None],
     ) -> None:
-        super().__init__(coordinator, "diagnostics", "controller", "sensor")
+        super().__init__(coordinator, "extended_diagnostics", "controller", "sensor")
         self._attr_native_value = software_versions["integration_version"]
         self._attr_extra_state_attributes = dict(software_versions)
 
     @property
     def available(self) -> bool:
-        """Local metadata is independent of every Modbus read."""
-        return True
+        """Make the sensor available only while extended diagnostics is on."""
+        return self.coordinator.extended_diagnostics_enabled
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        """Publish the current summary without extra reads or recorder storage."""
+        return {
+            **self._attr_extra_state_attributes,
+            "summary": (
+                self.coordinator.diagnostic_summary(self._attr_extra_state_attributes)
+                if self.available
+                else None
+            ),
+        }
+
+    async def async_added_to_hass(self) -> None:
+        """Listen for diagnosis-only changes, including repeated failed polls."""
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self.coordinator.register_diagnostics_listener(self.async_write_ha_state)
+        )
 
 
 class TrovisModbusAddressScanSensor(TrovisEntity, SensorEntity):

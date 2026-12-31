@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -22,9 +22,11 @@ from homeassistant.exceptions import (
 from homeassistant.helpers import (
     config_validation as cv,
     device_registry as dr,
+    entity_registry as er,
     service,
 )
 from homeassistant.helpers.entity import DeviceInfo, async_generate_entity_id
+from homeassistant.helpers.entity_platform import async_get_current_platform
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import slugify
 from modbus_connection import (
@@ -59,6 +61,7 @@ from .const import (
     DEFAULT_PARITY,
     DEFAULT_SLUG,
     DEFAULT_STOPBITS,
+    DIAGNOSTICS_SESSION_STATE,
     DOMAIN,
     FRAMER_RTU,
     FRAMER_SOCKET,
@@ -736,6 +739,55 @@ async def _async_ensure_configuration_topology(device: Trovis557x) -> None:
     )
 
 
+async def async_setup_extended_diagnostics_entities(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    factories: Mapping[str, Callable[[], TrovisEntity]],
+) -> None:
+    """Register optional entities for the current platform, without a reload."""
+    platform = async_get_current_platform()
+    registry = er.async_get(hass)
+
+    async def reconcile(enabled: bool) -> None:
+        for key, factory in factories.items():
+            unique_id = f"{entry.entry_id}_{key}"
+            entity_id = registry.async_get_entity_id(platform.domain, DOMAIN, unique_id)
+            if enabled:
+                if entity_id is None or entity_id not in platform.entities:
+                    # The normal setup callback schedules a task. Await the
+                    # public platform method here so OFF/ON cannot race it.
+                    await platform.async_add_entities([factory()])
+                    entity_id = registry.async_get_entity_id(
+                        platform.domain, DOMAIN, unique_id
+                    )
+                    registry_entry = (
+                        registry.async_get(entity_id) if entity_id else None
+                    )
+                    # Respect HA/user-disabled entities; do not override the
+                    # registry's disabled_by flag, even on an explicit opt-in.
+                    if registry_entry is None or (
+                        not registry_entry.disabled
+                        and entity_id not in platform.entities
+                    ):
+                        raise HomeAssistantError(
+                            "Could not add TROVIS extended diagnostics entity"
+                        )
+            elif entity_id is not None:
+                if (entity := platform.entities.get(entity_id)) is not None:
+                    # A normal remove leaves a restored 'unavailable' state.
+                    # Force removal and await unsubscription before deleting
+                    # the registry entry or permitting the next activation.
+                    await entity.async_remove(force_remove=True)
+                # Also remove leftover registry entries from a previous HA
+                # session. The registry handles its restored state itself.
+                registry.async_remove(entity_id)
+
+    unsubscribe = await entry.runtime_data.async_register_diagnostics_entities(
+        reconcile
+    )
+    entry.async_on_unload(unsubscribe)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry[TrovisCoordinator],
@@ -880,8 +932,21 @@ async def async_unload_entry(
     entry: ConfigEntry[TrovisCoordinator],
 ) -> bool:
     """Unload a Trovis 557x config entry."""
-    await entry.runtime_data.async_stop_scan_for_unload()
-    return await hass.config_entries.async_unload_platforms(
-        entry,
-        PLATFORMS,
-    )
+    coordinator = entry.runtime_data
+    await coordinator.async_prepare_diagnostics_unload()
+    try:
+        await coordinator.async_stop_scan_for_unload()
+        unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    except BaseException:
+        coordinator.resume_diagnostics_after_failed_unload()
+        raise
+    if not unloaded:
+        coordinator.resume_diagnostics_after_failed_unload()
+    return unloaded
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Discard session diagnostics when a controller is actually removed."""
+    sessions = hass.data.get(DIAGNOSTICS_SESSION_STATE)
+    if sessions is not None:
+        sessions.pop(entry.entry_id, None)

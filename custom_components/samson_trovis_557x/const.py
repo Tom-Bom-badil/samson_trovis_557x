@@ -6,6 +6,7 @@ from datetime import timedelta
 from typing import Final
 
 DOMAIN: Final = "samson_trovis_557x"
+DIAGNOSTICS_SESSION_STATE: Final = f"{DOMAIN}_diagnostics_session_state"
 
 CONF_CONNECTION: Final = "connection"
 CONF_CONNECTION_TYPE: Final = "type"

@@ -132,8 +132,8 @@
       "controller_model_code": {
         "name": "Controller: Model code"
       },
-      "diagnostics": {
-        "name": "Diagnostics"
+      "extended_diagnostics": {
+        "name": "Extended diagnostics - values"
       },
       "controller_firmware": {
         "name": "Controller: Firmware"
@@ -768,6 +768,9 @@
       }
     },
     "switch": {
+      "extended_diagnostics": {
+        "name": "Extended diagnostics"
+      },
       "heat_meter_enabled": {
         "name": "Enable heat meter {index}"
       },
