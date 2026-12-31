@@ -132,6 +132,9 @@
       "controller_model_code": {
         "name": "Controller: Model code"
       },
+      "diagnostics": {
+        "name": "Diagnostics"
+      },
       "controller_firmware": {
         "name": "Controller: Firmware"
       },

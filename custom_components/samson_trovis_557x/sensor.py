@@ -33,6 +33,7 @@ from . import (
     TrovisEntity,
     component_supports_datapoint,
     ha_unit_from_number,
+    read_software_versions,
     require_enum_metadata,
     require_number_metadata,
     rk1_to_rk3_indices,
@@ -914,6 +915,8 @@ async def async_setup_entry(
     if device.has_rk4:
         entities.append(TrovisDomesticHotWaterSimulationSensor(coordinator))
     entities.append(TrovisModbusAddressScanSensor(coordinator))
+    software_versions = await hass.async_add_executor_job(read_software_versions)
+    entities.append(TrovisDiagnosticsSensor(coordinator, software_versions))
     async_add_entities(entities)
     entry.async_on_unload(statistics_manager.stop)
     statistics_manager.start()
@@ -1176,6 +1179,27 @@ class TrovisSensor(TrovisEntity, SensorEntity):
             return None
 
         return {"month": value.month, "day": value.day}
+
+
+class TrovisDiagnosticsSensor(TrovisEntity, SensorEntity):
+    """Expose local diagnostic metadata independently of controller polling."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = True
+
+    def __init__(
+        self,
+        coordinator: TrovisCoordinator,
+        software_versions: dict[str, str | None],
+    ) -> None:
+        super().__init__(coordinator, "diagnostics", "controller", "sensor")
+        self._attr_native_value = software_versions["integration_version"]
+        self._attr_extra_state_attributes = dict(software_versions)
+
+    @property
+    def available(self) -> bool:
+        """Local metadata is independent of every Modbus read."""
+        return True
 
 
 class TrovisModbusAddressScanSensor(TrovisEntity, SensorEntity):

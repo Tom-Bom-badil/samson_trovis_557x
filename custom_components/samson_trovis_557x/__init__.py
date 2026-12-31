@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Mapping
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import voluptuous as vol
@@ -82,6 +85,43 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 _LOGGER = logging.getLogger(__name__)
 _READ_RETRIES = 2
+
+
+def _installed_version(distribution: str) -> str | None:
+    """Read installed distribution metadata, not imported source metadata."""
+    try:
+        value = version(distribution)
+    except (PackageNotFoundError, OSError, ValueError):
+        return None
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def read_software_versions() -> dict[str, str | None]:
+    """Return local integration and installed distribution version strings.
+
+    Call from an executor: manifest and distribution metadata access may
+    perform filesystem I/O. Installed distribution metadata does not identify
+    a developer override of the imported library source code.
+    """
+    integration_version = None
+    try:
+        manifest = json.loads(
+            Path(__file__).with_name("manifest.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        pass
+    else:
+        if isinstance(manifest, dict):
+            value = manifest.get("version")
+            if isinstance(value, str) and value.strip():
+                integration_version = value
+
+    return {
+        "integration_version": integration_version,
+        "library_version": _installed_version("trovis-modbus"),
+        "modbus_connection_version": _installed_version("modbus-connection"),
+        "tmodbus_version": _installed_version("tmodbus"),
+    }
 
 
 def _socket_device(host: str, port: int) -> str:

@@ -1,12 +1,17 @@
-"""Exercise the FG setup and entity methods without a running HA instance."""
+"""Exercise sensor setup, diagnostics and FG state without running HA."""
 
 from __future__ import annotations
 
 import ast
 import asyncio
+import json
+import unittest
 from enum import IntEnum
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
-from types import SimpleNamespace
+from tempfile import TemporaryDirectory
+from types import ModuleType, SimpleNamespace
+from unittest.mock import call, patch
 
 import pytest
 
@@ -31,6 +36,7 @@ class _Sensors:
 class _Device:
     def __init__(self):
         self.sensors = _Sensors()
+        self.controller = object()
         self.detected_sensors = {"af1", "fg1", "fg2"}
         self.available_sensor_keys = set(self.detected_sensors)
         self.added_override_fields = {}
@@ -160,6 +166,13 @@ def sensor_code():
     ]
     assert {node.name for node in entity.body} == methods
     nodes.append(entity)
+    nodes.append(
+        next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "TrovisDiagnosticsSensor"
+        )
+    )
     code = ast.Module(
         body=ast.parse("from __future__ import annotations").body + nodes,
         type_ignores=[],
@@ -167,6 +180,13 @@ def sensor_code():
     namespace = {
         "TrovisEntity": _Entity,
         "SensorEntity": object,
+        "EntityCategory": SimpleNamespace(DIAGNOSTIC="diagnostic"),
+        "read_software_versions": lambda: {
+            "integration_version": "v2027.01.1",
+            "library_version": "3.3.5",
+            "modbus_connection_version": "4.12.8",
+            "tmodbus_version": "1.1.0",
+        },
         "SensorStateClass": SimpleNamespace(MEASUREMENT="measurement"),
         "ConfigEntryState": SimpleNamespace(
             LOADED="loaded", SETUP_IN_PROGRESS="setup_in_progress"
@@ -191,7 +211,16 @@ def sensor_code():
 def _setup(sensor_code, coordinator):
     entry = _Entry(coordinator)
     entities = []
-    asyncio.run(sensor_code.async_setup_entry(None, entry, entities.extend))
+    executor_calls = []
+
+    async def executor_job(function):
+        executor_calls.append(function)
+        return function()
+
+    hass = SimpleNamespace(async_add_executor_job=executor_job)
+    asyncio.run(sensor_code.async_setup_entry(hass, entry, entities.extend))
+    assert executor_calls
+    assert executor_calls == [sensor_code.read_software_versions]
     return entry, entities
 
 
@@ -202,7 +231,11 @@ def _by_key(entities):
 def test_failed_first_refresh_defers_only_detected_remote_inputs(sensor_code):
     coordinator = _Coordinator()
     entry, entities = _setup(sensor_code, coordinator)
-    assert set(_by_key(entities)) == {"sensor_af1", "scan"}
+    assert set(_by_key(entities)) == {
+        "sensor_af1",
+        "scan",
+        "diagnostics",
+    }
     assert len(coordinator.listeners) == 1
 
     # Even if the cache has a role, do not add during a failed update.
@@ -230,7 +263,7 @@ def test_failed_first_refresh_defers_only_detected_remote_inputs(sensor_code):
     assert coordinator.listeners == []
     assert coordinator.removals == 1
     coordinator.update()
-    assert len(entities) == 4
+    assert len(entities) == 5
     entry.unload()
     assert coordinator.removals == 1
 
@@ -240,7 +273,13 @@ def test_successful_start_preserves_normal_initialization(sensor_code):
     coordinator.last_update_success = True
     coordinator.device.units.update(fg1="Ω", fg2="K")
     entry, entities = _setup(sensor_code, coordinator)
-    assert set(_by_key(entities)) == {"sensor_af1", "sensor_fg1", "sensor_fg2", "scan"}
+    assert set(_by_key(entities)) == {
+        "sensor_af1",
+        "sensor_fg1",
+        "sensor_fg2",
+        "scan",
+        "diagnostics",
+    }
     assert _by_key(entities)["sensor_af1"].native_value == 12.5
     assert _by_key(entities)["sensor_fg1"].native_value == 952
     assert _by_key(entities)["sensor_fg2"].native_value == 2.5
@@ -272,10 +311,19 @@ def test_pending_respects_readability_and_logical_availability(sensor_code):
     coordinator.device.available_sensor_keys.remove("fg1")
     coordinator.last_update_success = True
     coordinator.update()
-    assert set(_by_key(entities)) == {"sensor_af1", "scan"}
+    assert set(_by_key(entities)) == {
+        "sensor_af1",
+        "scan",
+        "diagnostics",
+    }
     coordinator.device.available_sensor_keys.add("fg1")
     coordinator.update()
-    assert set(_by_key(entities)) == {"sensor_af1", "sensor_fg1", "scan"}
+    assert set(_by_key(entities)) == {
+        "sensor_af1",
+        "sensor_fg1",
+        "scan",
+        "diagnostics",
+    }
     assert not coordinator.listeners
     entry.unload()
 
@@ -317,12 +365,20 @@ def test_unload_removes_pending_listener_and_blocks_late_additions(sensor_code):
     coordinator.last_update_success = True
     coordinator.device.units.update(fg1="Ω", fg2="K")
     listener()
-    assert set(_by_key(entities)) == {"sensor_af1", "scan"}
+    assert set(_by_key(entities)) == {
+        "sensor_af1",
+        "scan",
+        "diagnostics",
+    }
     entry.unload()
     assert not coordinator.listeners
     assert coordinator.removals == 1
     listener()
-    assert set(_by_key(entities)) == {"sensor_af1", "scan"}
+    assert set(_by_key(entities)) == {
+        "sensor_af1",
+        "scan",
+        "diagnostics",
+    }
 
 
 @pytest.mark.parametrize("field", ["fg1", "fg2", "fg3"])
@@ -331,7 +387,11 @@ def test_each_detected_fg_can_be_initialized_after_recovery(sensor_code, field):
     coordinator.device.detected_sensors = {"af1", field}
     coordinator.device.available_sensor_keys = {"af1", field}
     entry, entities = _setup(sensor_code, coordinator)
-    assert set(_by_key(entities)) == {"sensor_af1", "scan"}
+    assert set(_by_key(entities)) == {
+        "sensor_af1",
+        "scan",
+        "diagnostics",
+    }
     coordinator.device.units[field] = "Ω"
     coordinator.device.values[field] = 1000
     coordinator.last_update_success = True
@@ -340,6 +400,193 @@ def test_each_detected_fg_can_be_initialized_after_recovery(sensor_code, field):
     assert fg._attr_native_unit_of_measurement == "Ω"
     assert fg.available
     assert fg.native_value == 1000
-    assert len(entities) == 3
+    assert len(entities) == 4
     assert not coordinator.listeners
     entry.unload()
+
+
+def test_diagnostics_do_not_depend_on_polling(sensor_code):
+    coordinator = _Coordinator()
+    entry, entities = _setup(sensor_code, coordinator)
+    by_key = _by_key(entities)
+    diagnostics = by_key["diagnostics"]
+    assert "integration_version" not in by_key
+    assert "library_version" not in by_key
+    assert diagnostics._attr_native_value == "v2027.01.1"
+    assert diagnostics._attr_extra_state_attributes == {
+        "integration_version": "v2027.01.1",
+        "library_version": "3.3.5",
+        "modbus_connection_version": "4.12.8",
+        "tmodbus_version": "1.1.0",
+    }
+    assert diagnostics.available
+    assert diagnostics._attr_entity_registry_enabled_default
+    assert diagnostics._attr_entity_category == "diagnostic"
+    assert not hasattr(diagnostics, "_attr_native_unit_of_measurement")
+    assert not hasattr(diagnostics, "_attr_state_class")
+    coordinator.last_update_success = True
+    coordinator.update()
+    assert diagnostics.available
+    coordinator.last_update_success = False
+    coordinator.update()
+    assert diagnostics.available
+    entry.unload()
+
+
+def test_missing_software_version_remains_available(sensor_code):
+    coordinator = _Coordinator()
+    versions = {
+        "integration_version": None,
+        "library_version": "3.3.5",
+        "modbus_connection_version": "4.12.8",
+        "tmodbus_version": None,
+    }
+    entity = sensor_code.TrovisDiagnosticsSensor(coordinator, versions)
+    assert entity.available
+    assert entity._attr_native_value is None
+    assert entity._attr_extra_state_attributes == versions
+    assert entity._attr_extra_state_attributes is not versions
+
+
+def _version_module() -> ModuleType:
+    """Compile the real local metadata helper and its imports without HA."""
+    init = SENSOR.with_name("__init__.py")
+    tree = ast.parse(init.read_text(encoding="utf-8"))
+    functions = {"_installed_version", "read_software_versions"}
+    nodes = [
+        node
+        for node in tree.body
+        if (
+            isinstance(node, ast.FunctionDef)
+            and node.name in functions
+            or isinstance(node, ast.Import)
+            and any(alias.name == "json" for alias in node.names)
+            or isinstance(node, ast.ImportFrom)
+            and node.module in {"__future__", "importlib.metadata", "pathlib"}
+        )
+    ]
+    assert {
+        node.name for node in nodes if isinstance(node, ast.FunctionDef)
+    } == functions
+    module = ModuleType("trovis_test_versions")
+    module.__file__ = str(init)
+    code = ast.Module(body=nodes, type_ignores=[])
+    exec(compile(ast.fix_missing_locations(code), str(init), "exec"), module.__dict__)
+    return module
+
+
+COMPONENT = SENSOR.parent
+VERSIONS = _version_module()
+
+INSTALLED = {
+    "trovis-modbus": "3.3.5",
+    "modbus-connection": "4.12.8",
+    "tmodbus": "1.1.0",
+}
+
+
+class SoftwareVersionTests(unittest.TestCase):
+    def test_reads_current_manifest_and_installed_packages(self):
+        manifest = json.loads((COMPONENT / "manifest.json").read_text("utf-8"))
+        with patch.object(
+            VERSIONS, "version", side_effect=INSTALLED.__getitem__
+        ) as read:
+            result = VERSIONS.read_software_versions()
+        self.assertEqual(read.call_args_list, [call(name) for name in INSTALLED])
+        self.assertEqual(
+            result,
+            {
+                "integration_version": manifest["version"],
+                "library_version": "3.3.5",
+                "modbus_connection_version": "4.12.8",
+                "tmodbus_version": "1.1.0",
+            },
+        )
+
+    def test_developer_distribution_is_not_inferred_from_manifest(self):
+        installed = {**INSTALLED, "trovis-modbus": "0.0.0"}
+        with patch.object(VERSIONS, "version", side_effect=installed.__getitem__):
+            self.assertEqual(
+                VERSIONS.read_software_versions()["library_version"], "0.0.0"
+            )
+
+    def test_each_missing_distribution_does_not_hide_other_versions(self):
+        for distribution, key in (
+            ("trovis-modbus", "library_version"),
+            ("modbus-connection", "modbus_connection_version"),
+            ("tmodbus", "tmodbus_version"),
+        ):
+
+            def read_version(name, missing=distribution):
+                if name == missing:
+                    raise PackageNotFoundError(name)
+                return INSTALLED[name]
+
+            with self.subTest(distribution=distribution):
+                with patch.object(VERSIONS, "version", side_effect=read_version):
+                    result = VERSIONS.read_software_versions()
+                self.assertIsNone(result[key])
+                self.assertIsNotNone(result["integration_version"])
+                self.assertEqual(sum(value is None for value in result.values()), 1)
+
+    def test_missing_or_invalid_manifest_does_not_hide_distributions(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "manifest.json"
+            with (
+                patch.object(VERSIONS, "__file__", str(path.with_name("__init__.py"))),
+                patch.object(VERSIONS, "version", side_effect=INSTALLED.__getitem__),
+            ):
+                self.assertIsNone(
+                    VERSIONS.read_software_versions()["integration_version"]
+                )
+                for content in (
+                    "invalid json",
+                    "[]",
+                    "{}",
+                    '{"version": 42}',
+                    '{"version": ""}',
+                ):
+                    with self.subTest(content=content):
+                        path.write_text(content, encoding="utf-8")
+                        self.assertEqual(
+                            VERSIONS.read_software_versions(),
+                            {
+                                "integration_version": None,
+                                "library_version": "3.3.5",
+                                "modbus_connection_version": "4.12.8",
+                                "tmodbus_version": "1.1.0",
+                            },
+                        )
+
+    def test_all_package_metadata_unavailable(self):
+        with patch.object(VERSIONS, "version", side_effect=PackageNotFoundError):
+            result = VERSIONS.read_software_versions()
+        self.assertIsNotNone(result["integration_version"])
+        self.assertIsNone(result["library_version"])
+        self.assertIsNone(result["modbus_connection_version"])
+        self.assertIsNone(result["tmodbus_version"])
+
+    def test_invalid_package_metadata_independent_of_other_packages(self):
+        for value in (None, "", "   "):
+            with self.subTest(value=value):
+                installed = {**INSTALLED, "tmodbus": value}
+                with patch.object(
+                    VERSIONS, "version", side_effect=installed.__getitem__
+                ):
+                    result = VERSIONS.read_software_versions()
+                self.assertIsNone(result["tmodbus_version"])
+                self.assertEqual(result["library_version"], "3.3.5")
+                self.assertEqual(result["modbus_connection_version"], "4.12.8")
+
+    def test_translation_keys_match(self):
+        for path, name in (
+            ("strings.json", "Diagnostics"),
+            ("translations/en.json", "Diagnostics"),
+            ("translations/de.json", "Diagnose"),
+        ):
+            with self.subTest(language=path):
+                data = json.loads((COMPONENT / path).read_text(encoding="utf-8"))
+                sensors = data["entity"]["sensor"]
+                self.assertEqual(sensors["diagnostics"]["name"], name)
+                self.assertNotIn("integration_version", sensors)
+                self.assertNotIn("library_version", sensors)

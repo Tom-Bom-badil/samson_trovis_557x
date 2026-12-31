@@ -132,6 +132,9 @@
       "controller_model_code": {
         "name": "Regler: Modellcode"
       },
+      "diagnostics": {
+        "name": "Diagnose"
+      },
       "controller_firmware": {
         "name": "Regler: Firmware"
       },
