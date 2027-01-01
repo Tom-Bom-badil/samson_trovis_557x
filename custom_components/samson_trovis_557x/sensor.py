@@ -96,7 +96,7 @@ def _number_sensor(
     key: str | None = None,
     translation_key: str | None = None,
     enabled: bool = True,
-    entity_category: EntityCategory | None = EntityCategory.DIAGNOSTIC,
+    entity_category: EntityCategory | None = None,
     state_class: SensorStateClass | None = SensorStateClass.MEASUREMENT,
     device_class: SensorDeviceClass | None = None,
     translation_placeholders: dict[str, str] | None = None,
@@ -127,6 +127,7 @@ def _enum_sensor(
     key: str | None = None,
     translation_key: str | None = None,
     enabled: bool = True,
+    entity_category: EntityCategory | None = None,
     translation_placeholders: dict[str, str] | None = None,
 ) -> TrovisSensorDescription:
     """Return an enum sensor description backed by Lib metadata."""
@@ -139,7 +140,7 @@ def _enum_sensor(
         field=field,
         value_kind="enum",
         device_class=SensorDeviceClass.ENUM,
-        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_category=entity_category,
         entity_registry_enabled_default=enabled,
     )
 
@@ -188,7 +189,6 @@ _GLOBAL: tuple[TrovisSensorDescription, ...] = (
         name="System code number",
         component="info",
         field="system_code",
-        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     TrovisSensorDescription(
         key="system_overall_status",
@@ -197,7 +197,6 @@ _GLOBAL: tuple[TrovisSensorDescription, ...] = (
         component="controller",
         field="system_overall_status",
         value_kind="system_overall_status",
-        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     TrovisSensorDescription(
         key="controller_model_code",
@@ -205,7 +204,6 @@ _GLOBAL: tuple[TrovisSensorDescription, ...] = (
         name="Controller: Model code",
         component="info",
         field="model_code",
-        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     TrovisSensorDescription(
         key="controller_firmware",
@@ -213,7 +211,6 @@ _GLOBAL: tuple[TrovisSensorDescription, ...] = (
         name="Controller: Firmware",
         component="info",
         field="firmware_version",
-        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     TrovisSensorDescription(
         key="controller_hardware_version",
@@ -221,7 +218,6 @@ _GLOBAL: tuple[TrovisSensorDescription, ...] = (
         name="Controller: Hardware version",
         component="info",
         field="hardware_version",
-        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     TrovisSensorDescription(
         key="controller_serial_number",
@@ -229,7 +225,6 @@ _GLOBAL: tuple[TrovisSensorDescription, ...] = (
         name="Controller: Serial number",
         component="info",
         field="serial_number",
-        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     _number_sensor(
         "sensors",
@@ -426,6 +421,7 @@ _GLOBAL: tuple[TrovisSensorDescription, ...] = (
         "error_status",
         "Error status",
         state_class=None,
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     _number_sensor(
         "controller",
@@ -433,6 +429,7 @@ _GLOBAL: tuple[TrovisSensorDescription, ...] = (
         "Special functions",
         enabled=False,
         state_class=None,
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     _number_sensor(
         "controller",
@@ -445,6 +442,7 @@ _GLOBAL: tuple[TrovisSensorDescription, ...] = (
         "error_count",
         "Error count",
         state_class=None,
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
 )
 
@@ -474,7 +472,6 @@ def _rk_sensor_descriptions(index: int) -> tuple[TrovisSensorDescription, ...]:
             f"Rk{index} - Active room setpoint",
             key=f"{prefix}_room_setpoint_active",
             translation_key="room_setpoint_active",
-            entity_category=EntityCategory.DIAGNOSTIC,
             state_class=None,
             translation_placeholders=placeholders,
         ),
@@ -523,7 +520,6 @@ def _rk_sensor_descriptions(index: int) -> tuple[TrovisSensorDescription, ...]:
             field="operating_mode",
             value_kind="heating_operating_mode",
             device_class=SensorDeviceClass.ENUM,
-            entity_category=EntityCategory.DIAGNOSTIC,
         ),
     )
 
@@ -559,7 +555,6 @@ _RK4: tuple[TrovisSensorDescription, ...] = (
         "Rk4 active domestic hot-water setpoint",
         key="rk4_setpoint_active",
         translation_key="rk4_setpoint_active",
-        entity_category=EntityCategory.DIAGNOSTIC,
         state_class=None,
         translation_placeholders={"component": "Rk4"},
     ),
@@ -668,6 +663,7 @@ def _heat_meter_sensor_descriptions(index: int) -> tuple[TrovisSensorDescription
                 f"WMZ{index} – {label}",
                 key=f"{component}_{field}",
                 enabled=False,
+                entity_category=EntityCategory.DIAGNOSTIC,
             )
         )
     result.extend(
@@ -802,6 +798,7 @@ def _added_override_sensor_descriptions(
                         key=key,
                         enabled=False,
                         state_class=None,
+                        entity_category=EntityCategory.DIAGNOSTIC,
                     )
                 )
             elif metadata.value_kind == "enum" and metadata.enum is not None:
@@ -812,6 +809,7 @@ def _added_override_sensor_descriptions(
                         metadata.description,
                         key=key,
                         enabled=False,
+                        entity_category=EntityCategory.DIAGNOSTIC,
                     )
                 )
     return result
@@ -915,7 +913,6 @@ async def async_setup_entry(
     )
     if device.has_rk4:
         entities.append(TrovisDomesticHotWaterSimulationSensor(coordinator))
-    entities.append(TrovisModbusAddressScanSensor(coordinator))
     software_versions = await hass.async_add_executor_job(read_software_versions)
     async_add_entities(entities)
     entry.async_on_unload(statistics_manager.stop)
@@ -926,7 +923,8 @@ async def async_setup_entry(
         {
             "extended_diagnostics": lambda: TrovisExtendedDiagnosticsSensor(
                 coordinator, software_versions
-            )
+            ),
+            "datapoint_scan": lambda: TrovisModbusAddressScanSensor(coordinator),
         },
     )
 
@@ -1195,7 +1193,9 @@ class TrovisExtendedDiagnosticsSensor(TrovisEntity, SensorEntity):
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_entity_registry_enabled_default = True
-    _unrecorded_attributes = frozenset({"summary"})
+    _unrecorded_attributes = frozenset(
+        {"summary", "last_poll", "register_queries", "coil_queries"}
+    )
 
     def __init__(
         self,
@@ -1216,11 +1216,7 @@ class TrovisExtendedDiagnosticsSensor(TrovisEntity, SensorEntity):
         """Publish the current summary without extra reads or recorder storage."""
         return {
             **self._attr_extra_state_attributes,
-            "summary": (
-                self.coordinator.diagnostic_summary(self._attr_extra_state_attributes)
-                if self.available
-                else None
-            ),
+            **self.coordinator.diagnostic_attributes(self._attr_extra_state_attributes),
         }
 
     async def async_added_to_hass(self) -> None:
@@ -1249,8 +1245,8 @@ class TrovisModbusAddressScanSensor(TrovisEntity, SensorEntity):
 
     @property
     def available(self) -> bool:
-        """Keep progress/report available independently of normal poll health."""
-        return True
+        """Expose progress/report only during opt-in, even on polling failure."""
+        return self.coordinator.extended_diagnostics_enabled
 
     @property
     def native_value(self) -> str:

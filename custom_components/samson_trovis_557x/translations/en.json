@@ -760,6 +760,9 @@
       }
     },
     "text": {
+      "diagnostics_addresses": {
+        "name": "Extended diagnostics - Addresses (0-based, e.g. 3,5-6,8; max. 100)"
+      },
       "excluded_registers": {
         "name": "Excluded registers (0-based, e.g. 3,5-6,8)"
       },
@@ -839,6 +842,12 @@
       }
     },
     "button": {
+      "diagnostics_read_registers": {
+        "name": "Extended diagnostics - Read registers"
+      },
+      "diagnostics_read_coils": {
+        "name": "Extended diagnostics - Read coils"
+      },
       "datapoint_scan": {
         "name": "ZZ - Sniffer Start / Stop (takes time!)"
       },

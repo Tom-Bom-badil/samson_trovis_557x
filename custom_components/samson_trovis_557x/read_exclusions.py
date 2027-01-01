@@ -23,13 +23,19 @@ def _validate_address(address: int) -> int:
     return address
 
 
-def parse_address_list(value: str) -> frozenset[int]:
-    """Parse comma-separated zero-based addresses and inclusive ranges."""
+def parse_address_list(
+    value: str, *, max_addresses: int | None = None
+) -> frozenset[int]:
+    """Parse zero-based addresses and inclusive ranges with an optional count limit."""
     value = value.strip()
     if not value:
         return frozenset()
 
     addresses: set[int] = set()
+
+    def check_limit(count: int) -> None:
+        if max_addresses is not None and count > max_addresses:
+            raise ValueError(f"Enter at most {max_addresses} distinct Modbus addresses")
 
     for raw_item in value.split(","):
         item = raw_item.strip()
@@ -42,6 +48,7 @@ def parse_address_list(value: str) -> frozenset[int]:
             except ValueError as err:
                 raise ValueError(f"Invalid Modbus address {item!r}") from err
             addresses.add(_validate_address(address))
+            check_limit(len(addresses))
             continue
 
         parts = item.split("-")
@@ -64,7 +71,11 @@ def parse_address_list(value: str) -> frozenset[int]:
                 "range start must not be greater than range end"
             )
 
+        # A single oversized range cannot be valid even if it overlaps
+        # previously entered addresses. Avoid expanding it unnecessarily.
+        check_limit(end - start + 1)
         addresses.update(range(start, end + 1))
+        check_limit(len(addresses))
 
     return frozenset(addresses)
 

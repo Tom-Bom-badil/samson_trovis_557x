@@ -22,9 +22,17 @@ def _platform_namespace() -> dict:
         "_binary",
         "_description_supported",
         "_added_override_binary_descriptions",
+        "_pumps_and_valves_rk_binary_descriptions",
         "async_setup_entry",
     }
-    declarations = {"_CONTROLLER", "_CIRCUIT_STATES", "_RK4"}
+    declarations = {
+        "_CONTROLLER",
+        "_CIRCUIT_STATES",
+        "_RK4",
+        "_PUMPS_AND_VALVES_RK4",
+        "_SOLAR",
+        "_PUMPS_AND_VALVES_SOLAR",
+    }
     nodes = [
         node
         for node in source.body
@@ -45,10 +53,6 @@ def _platform_namespace() -> dict:
         ),
         "EntityCategory": SimpleNamespace(DIAGNOSTIC="diagnostic"),
         "_ROOM_HEATING_ONLY_BINARY_FIELDS": frozenset(),
-        "_PUMPS_AND_VALVES_RK4": (),
-        "_SOLAR": (),
-        "_PUMPS_AND_VALVES_SOLAR": (),
-        "_pumps_and_valves_rk_binary_descriptions": lambda _index: (),
         "rk1_to_rk3_indices": lambda coordinator: (
             coordinator.device.control_circuit_indices
         ),
@@ -102,6 +106,9 @@ def test_manual_mode_binary_sensor_selection(common_manual_mode: bool) -> None:
     entry = SimpleNamespace(runtime_data=SimpleNamespace(device=device))
     entities = []
     asyncio.run(namespace["async_setup_entry"](None, entry, entities.extend))
+    assert {d.key for d in entities if d.entity_category == "diagnostic"} == {
+        "general_fault"
+    }
     manual_entities = [
         description for description in entities if description.field == "manual_active"
     ]
@@ -131,3 +138,44 @@ def test_manual_mode_translation() -> None:
         assert (
             data["entity"]["binary_sensor"]["controller_manual_active"]["name"] == name
         )
+
+
+def test_binary_sensor_categories() -> None:
+    namespace = _platform_namespace()
+    descriptions = [
+        *namespace["_CONTROLLER"],
+        *namespace["_RK4"],
+        *namespace["_PUMPS_AND_VALVES_RK4"],
+        *namespace["_SOLAR"],
+        *namespace["_PUMPS_AND_VALVES_SOLAR"],
+        *namespace["_pumps_and_valves_rk_binary_descriptions"](1),
+    ]
+    assert {d.key for d in descriptions if d.entity_category == "diagnostic"} == {
+        "general_fault"
+    }
+    assert all(
+        d.entity_category is None for d in descriptions if d.key != "general_fault"
+    )
+    component = SimpleNamespace(
+        is_field_readable=lambda _field: True,
+        metadata_for=lambda _field: SimpleNamespace(
+            value_kind="boolean",
+            boolean=SimpleNamespace(inverted=False),
+            writable=False,
+            description="Legacy technical flag",
+        ),
+    )
+    device = SimpleNamespace(
+        controller=component,
+        added_override_fields={"controller": {"legacy"}},
+        control_circuit_indices=(),
+        has_rk4=False,
+        has_buffer_tank_circuit=False,
+        has_solar=False,
+        heat_meter_indices=(),
+    )
+    (legacy,) = namespace["_added_override_binary_descriptions"](
+        SimpleNamespace(device=device)
+    )
+    assert legacy.entity_category == "diagnostic"
+    assert not legacy.entity_registry_enabled_default

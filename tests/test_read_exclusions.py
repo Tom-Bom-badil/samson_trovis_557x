@@ -85,3 +85,14 @@ def test_read_exclusion_platform_contract() -> None:
         assert "excluded_coils" in translations["entity"]["text"]
         assert translations["entity"]["text"]["excluded_registers"]["name"]
         assert translations["entity"]["text"]["excluded_coils"]["name"]
+
+
+def test_diagnostic_address_limit() -> None:
+    parser = _load_read_exclusions_module().parse_address_list
+    assert len(parser("0-99,0,50-70", max_addresses=100)) == 100
+    assert not parser(" ", max_addresses=100)
+    for value in ("0-100", "0-99,101", "0-65535"):
+        with pytest.raises(ValueError, match="at most 100"):
+            parser(value, max_addresses=100)
+    # The existing exclusions setting is deliberately not limited.
+    assert len(parser("0-100")) == 101

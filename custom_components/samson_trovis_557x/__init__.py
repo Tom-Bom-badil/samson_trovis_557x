@@ -936,6 +936,7 @@ async def async_unload_entry(
     await coordinator.async_prepare_diagnostics_unload()
     try:
         await coordinator.async_stop_scan_for_unload()
+        await coordinator.async_wait_for_diagnostics_queries()
         unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     except BaseException:
         coordinator.resume_diagnostics_after_failed_unload()

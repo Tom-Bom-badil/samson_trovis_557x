@@ -121,7 +121,7 @@
   "entity": {
     "sensor": {
       "datapoint_scan": {
-        "name": "ZZ - Sniffer Status"
+        "name": "Diagnose - Sniffer status"
       },
       "system_code": {
         "name": "Anlagenkennziffer"
@@ -133,7 +133,7 @@
         "name": "Regler: Modellcode"
       },
       "extended_diagnostics": {
-        "name": "Erweiterte Diagnose - Werte"
+        "name": "Diagnose - Werte"
       },
       "controller_firmware": {
         "name": "Regler: Firmware"
@@ -760,6 +760,9 @@
       }
     },
     "text": {
+      "diagnostics_addresses": {
+        "name": "Diagnose - Adressen eingeben (max. 100; 0-basiert, z.B. '3,5-6,8')"
+      },
       "excluded_registers": {
         "name": "Ausgeschlossene Register (0-basiert, z.B. 3,5-6,8)"
       },
@@ -769,7 +772,7 @@
     },
     "switch": {
       "extended_diagnostics": {
-        "name": "Erweiterte Diagnose"
+        "name": "Diagnose (erweitert)"
       },
       "heat_meter_enabled": {
         "name": "WMZ{index} aktivieren"
@@ -839,8 +842,14 @@
       }
     },
     "button": {
+      "diagnostics_read_registers": {
+        "name": "Diagnose - Register lesen"
+      },
+      "diagnostics_read_coils": {
+        "name": "Diagnose - Coils lesen"
+      },
       "datapoint_scan": {
-        "name": "ZZ - Sniffer Start / Stop (dauert!)"
+        "name": "Diagnose - Sniffer starten"
       },
       "clear_auto_exclusions": {
         "name": "Auto Ausschlüsse löschen"

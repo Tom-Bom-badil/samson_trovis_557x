@@ -379,7 +379,7 @@ def test_rk4_cleanup_contract() -> None:
     active_setpoint = sensor_source.split('key="rk4_setpoint_active"', 1)[1].split(
         "),", 1
     )[0]
-    assert "entity_category=EntityCategory.DIAGNOSTIC" in active_setpoint
+    assert "entity_category=EntityCategory.DIAGNOSTIC" not in active_setpoint
 
     for removed_key in (
         "rk4_mode_control_autonomous",
@@ -397,7 +397,7 @@ def test_rk4_cleanup_contract() -> None:
 
 
 def test_system_overall_status_contract() -> None:
-    """Keep the overall actuator bit mask as one controller diagnostic sensor."""
+    """Keep the overall actuator bit mask as one controller operating-state sensor."""
     strings = _load_json(COMPONENT / "strings.json")
     german = _load_json(TRANSLATIONS / "de.json")
     sensor_source = (COMPONENT / "sensor.py").read_text(encoding="utf-8")

@@ -71,6 +71,24 @@ class _Coordinator:
         self.extended_diagnostics_enabled = False
         self.diagnostics_listeners = set()
         self.diagnostics_handlers = []
+        self.scan_status = "Idle"
+        self.scan_report = None
+        self.scan_timestamp = None
+        self.scan_requests = 0
+        self.scan_listener = None
+        self.scan_toggles = 0
+
+    def register_scan_listener(self, listener):
+        self.scan_listener = listener
+
+        def remove():
+            self.scan_listener = None
+
+        return remove
+
+    def async_toggle_scan(self):
+        if self.extended_diagnostics_enabled:
+            self.scan_toggles += 1
 
     def async_add_listener(self, listener):
         self.listeners.append(listener)
@@ -81,9 +99,14 @@ class _Coordinator:
 
         return remove
 
-    def diagnostic_summary(self, versions):
+    def diagnostic_attributes(self, versions):
         self.summary_calls += 1
-        return self.summary
+        return {
+            "summary": self.summary,
+            "last_poll": "Successful",
+            "register_queries": "",
+            "coil_queries": "",
+        }
 
     async def async_register_diagnostics_entities(self, handler):
         await handler(self.extended_diagnostics_enabled)
@@ -121,6 +144,7 @@ class _Entry:
         self.runtime_data = coordinator
         self.entry_id = "test-entry"
         self.state = "loaded"
+        self.pref_disable_new_entities = True
         self.unload_callbacks = []
 
     def async_on_unload(self, callback):
@@ -185,7 +209,8 @@ class _Registry:
 
     def add(self, key, *, entity_id=None, disabled=False):
         entry = self.deleted.pop(key, None) or SimpleNamespace(
-            entity_id=entity_id or f"sensor.test_{key[-1].removeprefix('test-entry_')}",
+            entity_id=entity_id
+            or f"{key[0]}.test_{key[-1].removeprefix('test-entry_')}",
             disabled=disabled,
         )
         self.entries[key] = entry
@@ -193,9 +218,8 @@ class _Registry:
 
 
 class _Platform:
-    domain = "sensor"
-
-    def __init__(self, registry, entities):
+    def __init__(self, registry, entities, domain="sensor"):
+        self.domain = domain
         self.registry = registry
         self.all_entities = entities
         self.entities = {}
@@ -204,7 +228,7 @@ class _Platform:
     async def async_add_entities(self, entities):
         for entity in entities:
             self.add_count += 1
-            key = ("sensor", "samson_trovis_557x", f"test-entry_{entity.key}")
+            key = (self.domain, "samson_trovis_557x", f"test-entry_{entity.key}")
             registry_entry = self.registry.entries.get(key) or self.registry.add(key)
             if registry_entry.disabled:
                 continue
@@ -288,6 +312,32 @@ def sensor_code():
             and node.name == "TrovisExtendedDiagnosticsSensor"
         )
     )
+    nodes.append(
+        next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.ClassDef)
+            and node.name == "TrovisModbusAddressScanSensor"
+        )
+    )
+    button_tree = ast.parse(SENSOR.with_name("button.py").read_text(encoding="utf-8"))
+    for node in button_tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id in {"_START_STOP_SCAN", "_RESET_AUTOMATIC"}
+            for t in node.targets
+        ):
+            nodes.append(node)
+        elif isinstance(node, ast.ClassDef) and node.name in {
+            "TrovisDatapointScanButton",
+            "TrovisDiagnosticReadButton",
+            "TrovisResetAutoExclusionsButton",
+        }:
+            nodes.append(node)
+        elif (
+            isinstance(node, ast.AsyncFunctionDef) and node.name == "async_setup_entry"
+        ):
+            node.name = "async_setup_button_entry"
+            nodes.append(node)
     switch_tree = ast.parse(SENSOR.with_name("switch.py").read_text(encoding="utf-8"))
     nodes.append(
         next(
@@ -320,6 +370,9 @@ def sensor_code():
         "HomeAssistantError": RuntimeError,
         "SensorEntity": object,
         "SwitchEntity": object,
+        "ButtonEntity": object,
+        "ButtonEntityDescription": SimpleNamespace,
+        "MATCH_ALL": "*",
         "EntityCategory": SimpleNamespace(DIAGNOSTIC="diagnostic", CONFIG="config"),
         "read_software_versions": lambda: {
             "integration_version": "v2027.01.1",
@@ -340,9 +393,6 @@ def sensor_code():
         "rk1_to_rk3_indices": lambda coordinator: (),
         "_added_override_sensor_descriptions": lambda coordinator: [],
         "PhysicalSensorStatisticsManager": _Statistics,
-        "TrovisModbusAddressScanSensor": lambda coordinator: SimpleNamespace(
-            key="scan"
-        ),
     }
     exec(compile(ast.fix_missing_locations(code), str(SENSOR), "exec"), namespace)
     return SimpleNamespace(**namespace)
@@ -378,7 +428,6 @@ def test_failed_first_refresh_defers_only_detected_remote_inputs(sensor_code):
     entry, entities = _setup(sensor_code, coordinator)
     assert set(_by_key(entities)) == {
         "sensor_af1",
-        "scan",
     }
     assert len(coordinator.listeners) == 1
 
@@ -407,7 +456,7 @@ def test_failed_first_refresh_defers_only_detected_remote_inputs(sensor_code):
     assert coordinator.listeners == []
     assert coordinator.removals == 1
     coordinator.update()
-    assert len(entities) == 4
+    assert len(entities) == 3
     entry.unload()
     assert coordinator.removals == 1
 
@@ -421,7 +470,6 @@ def test_successful_start_preserves_normal_initialization(sensor_code):
         "sensor_af1",
         "sensor_fg1",
         "sensor_fg2",
-        "scan",
     }
     assert _by_key(entities)["sensor_af1"].native_value == 12.5
     assert _by_key(entities)["sensor_fg1"].native_value == 952
@@ -456,14 +504,12 @@ def test_pending_respects_readability_and_logical_availability(sensor_code):
     coordinator.update()
     assert set(_by_key(entities)) == {
         "sensor_af1",
-        "scan",
     }
     coordinator.device.available_sensor_keys.add("fg1")
     coordinator.update()
     assert set(_by_key(entities)) == {
         "sensor_af1",
         "sensor_fg1",
-        "scan",
     }
     assert not coordinator.listeners
     entry.unload()
@@ -508,7 +554,6 @@ def test_unload_removes_pending_listener_and_blocks_late_additions(sensor_code):
     listener()
     assert set(_by_key(entities)) == {
         "sensor_af1",
-        "scan",
     }
     entry.unload()
     assert not coordinator.listeners
@@ -516,7 +561,6 @@ def test_unload_removes_pending_listener_and_blocks_late_additions(sensor_code):
     listener()
     assert set(_by_key(entities)) == {
         "sensor_af1",
-        "scan",
     }
 
 
@@ -528,7 +572,6 @@ def test_each_detected_fg_can_be_initialized_after_recovery(sensor_code, field):
     entry, entities = _setup(sensor_code, coordinator)
     assert set(_by_key(entities)) == {
         "sensor_af1",
-        "scan",
     }
     coordinator.device.units[field] = "Ω"
     coordinator.device.values[field] = 1000
@@ -538,7 +581,7 @@ def test_each_detected_fg_can_be_initialized_after_recovery(sensor_code, field):
     assert fg._attr_native_unit_of_measurement == "Ω"
     assert fg.available
     assert fg.native_value == 1000
-    assert len(entities) == 3
+    assert len(entities) == 2
     assert not coordinator.listeners
     entry.unload()
 
@@ -550,6 +593,8 @@ def test_extended_diagnostics_switch_controls_sensor(sensor_code):
     # Simulate the registry entry still existing after a HA restart, including
     # a user-customized entity_id. OFF at setup must remove the stale entry.
     registry.add(key, entity_id="sensor.user_renamed_diagnostics")
+    scan_key = ("sensor", "samson_trovis_557x", "test-entry_datapoint_scan")
+    registry.add(scan_key, entity_id="sensor.previous_scan")
     entry, entities = _setup(sensor_code, coordinator, registry)
     switch = sensor_code.TrovisExtendedDiagnosticsSwitch(coordinator)
     asyncio.run(switch.async_added_to_hass())
@@ -557,7 +602,10 @@ def test_extended_diagnostics_switch_controls_sensor(sensor_code):
     assert not switch.is_on
     assert "extended_diagnostics" not in _by_key(entities)
     assert not registry.entries
-    assert registry.removed == ["sensor.user_renamed_diagnostics"]
+    assert registry.removed == [
+        "sensor.user_renamed_diagnostics",
+        "sensor.previous_scan",
+    ]
     assert entry.platform.add_count == 0
     assert coordinator.summary_calls == 0
 
@@ -565,6 +613,11 @@ def test_extended_diagnostics_switch_controls_sensor(sensor_code):
     assert not coordinator.last_update_success
     asyncio.run(switch.async_turn_on())
     diagnostics = _by_key(entities)["extended_diagnostics"]
+    scan = _by_key(entities)["datapoint_scan"]
+    assert scan.entity_id == "sensor.previous_scan"
+    assert scan.available
+    assert scan.native_value == "Idle"
+    assert coordinator.scan_listener == scan.async_write_ha_state
     assert switch.is_on
     assert diagnostics.available
     assert diagnostics.entity_id == "sensor.user_renamed_diagnostics"
@@ -576,13 +629,15 @@ def test_extended_diagnostics_switch_controls_sensor(sensor_code):
         "modbus_connection_version": "4.12.8",
         "tmodbus_version": "1.1.0",
     }
-    assert diagnostics._unrecorded_attributes == frozenset({"summary"})
+    assert diagnostics._unrecorded_attributes == frozenset(
+        {"summary", "last_poll", "register_queries", "coil_queries"}
+    )
     assert diagnostics.extra_state_attributes["summary"] == "Test summary"
     assert coordinator.summary_calls == 1
     assert diagnostics.state_writes == switch.state_writes == 1
 
     asyncio.run(switch.async_turn_on())
-    assert entry.platform.add_count == 1
+    assert entry.platform.add_count == 2
     coordinator.summary = "Updated summary"
     for listener in tuple(coordinator.diagnostics_listeners):
         listener()
@@ -605,6 +660,8 @@ def test_extended_diagnostics_switch_controls_sensor(sensor_code):
     assert not entry.platform.entities
     assert not registry.entries
     assert not diagnostics.remove_callbacks
+    assert not scan.remove_callbacks
+    assert coordinator.scan_listener is None
     assert coordinator.diagnostics_listeners == {switch.async_write_ha_state}
     assert coordinator.summary_calls == 2
 
@@ -613,13 +670,43 @@ def test_extended_diagnostics_switch_controls_sensor(sensor_code):
     second = _by_key(entities)["extended_diagnostics"]
     assert second is not diagnostics
     assert second.entity_id == diagnostics.entity_id
-    assert entry.platform.add_count == 2
+    assert entry.platform.add_count == 4
     asyncio.run(switch.async_turn_off())
     for remove in switch.remove_callbacks:
         remove()
     assert not coordinator.diagnostics_listeners
     entry.unload()
     assert not coordinator.diagnostics_handlers
+
+
+def test_sniffer_button_follows_extended_diagnostics(sensor_code):
+    coordinator = _Coordinator()
+    registry = _Registry()
+    entry = _Entry(coordinator)
+    key = ("button", "samson_trovis_557x", "test-entry_datapoint_scan")
+    registry.add(key, entity_id="button.previous_scan")
+    entities = []
+    platform = _Platform(registry, entities, domain="button")
+    sensor_code.platform_context.current = platform
+    hass = SimpleNamespace(registry=registry)
+    asyncio.run(sensor_code.async_setup_button_entry(hass, entry, entities.extend))
+    assert set(_by_key(entities)) == {"clear_auto_exclusions"}
+    assert key not in registry.entries
+
+    asyncio.run(coordinator.async_set_extended_diagnostics_enabled(True))
+    button = _by_key(entities)["datapoint_scan"]
+    assert button.available
+    assert button.entity_id == "button.previous_scan"
+    asyncio.run(button.async_press())
+    assert coordinator.scan_toggles == 1
+
+    asyncio.run(coordinator.async_set_extended_diagnostics_enabled(False))
+    assert set(_by_key(entities)) == {"clear_auto_exclusions"}
+    assert key not in registry.entries
+    assert not button.available
+    asyncio.run(button.async_press())
+    assert coordinator.scan_toggles == 1
+    entry.unload()
 
 
 def test_extended_diagnostics_respects_user_disabled_registry_entry(sensor_code):
@@ -788,15 +875,17 @@ class SoftwareVersionTests(unittest.TestCase):
         for path, name in (
             ("strings.json", "Extended diagnostics"),
             ("translations/en.json", "Extended diagnostics"),
-            ("translations/de.json", "Erweiterte Diagnose"),
+            ("translations/de.json", "Diagnose (erweitert)"),
         ):
             with self.subTest(language=path):
                 data = json.loads((COMPONENT / path).read_text(encoding="utf-8"))
                 sensors = data["entity"]["sensor"]
-                suffix = "Werte" if path.endswith("/de.json") else "values"
-                self.assertEqual(
-                    sensors["extended_diagnostics"]["name"], f"{name} - {suffix}"
+                sensor_name = (
+                    "Diagnose - Werte"
+                    if path.endswith("/de.json")
+                    else f"{name} - values"
                 )
+                self.assertEqual(sensors["extended_diagnostics"]["name"], sensor_name)
                 self.assertEqual(
                     data["entity"]["switch"]["extended_diagnostics"]["name"], name
                 )

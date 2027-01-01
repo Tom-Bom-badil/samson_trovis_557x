@@ -8,6 +8,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from time import monotonic
+from typing import Literal
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -23,7 +24,8 @@ from trovis_modbus import (
     Trovis557x,
     async_scan_datapoints,
 )
-from trovis_modbus.sniffer import COIL_COUNT, REGISTER_COUNT
+from trovis_modbus.addresses import REGISTER_REFERENCE_BASE, REGISTER_REFERENCE_MAX
+from trovis_modbus.sniffer import COIL_COUNT, DEFAULT_BLOCK_SIZE, REGISTER_COUNT
 from trovis_modbus.utils import (
     async_confirm_illegal_addresses,
     illegal_address_block,
@@ -51,6 +53,7 @@ from .const import (
     DOMAIN,
     FRAMER_RTU,
     FRAMER_SOCKET,
+    MAX_DIAGNOSTIC_ADDRESSES,
     SCAN_INTERVAL,
 )
 from .exclusion_state import (
@@ -58,7 +61,7 @@ from .exclusion_state import (
     option_parts,
     with_confirmed_automatic,
 )
-from .read_exclusions import parse_address_list
+from .read_exclusions import format_address_list, parse_address_list
 from .timing import modbus_timing
 
 _LOGGER = logging.getLogger(__name__)
@@ -107,22 +110,29 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
         self._diagnostics_listeners: set[Callable[[], None]] = set()
         self._diagnostics_entity_handlers: list[Callable[[bool], Awaitable[None]]] = []
         self._diagnostics_toggle_lock = asyncio.Lock()
+        self._diagnostics_query_lock = asyncio.Lock()
         self._diagnostics_unloading = False
         self._last_poll_completed_at: str | None = None
         self._last_successful_poll_at: str | None = None
         self._last_poll_duration: float | None = None
         self._last_poll_error: str | None = None
         self._diagnostic_communication = self._communication_summary()
+        self._diagnostic_static_summary: str | None = None
+        self._diagnostic_context_key: tuple[object, ...] | None = None
+        self._last_poll_text = self._format_last_poll()
         # Retain this controller's opt-in and query history across an entry
         # reload, but never store them beyond the running HA session.
         sessions = hass.data.setdefault(DIAGNOSTICS_SESSION_STATE, {})
         self._diagnostics_session = sessions.setdefault(
             entry.entry_id,
-            {"enabled": False, "queries": {"registers": [], "coils": []}},
+            {
+                "enabled": False,
+                "address_list": "",
+                "addresses": (),
+                "queries": {"registers": "", "coils": ""},
+            },
         )
-        self._diagnostic_queries: dict[str, list[str]] = self._diagnostics_session[
-            "queries"
-        ]
+        self._diagnostic_queries: dict[str, str] = self._diagnostics_session["queries"]
 
         if developer_mode:
             _DEV_LOGGER.setLevel(logging.INFO)
@@ -191,6 +201,10 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
                 raise HomeAssistantError("TROVIS diagnostics are being unloaded")
             changed = self.extended_diagnostics_enabled != enabled
             self._diagnostics_session["enabled"] = enabled
+            if changed:
+                self._diagnostic_static_summary = None
+            if not enabled:
+                self._request_scan_cancellation()
             handlers = tuple(self._diagnostics_entity_handlers)
             try:
                 for handler in handlers:
@@ -208,6 +222,7 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
     async def _async_reset_extended_diagnostics(self) -> None:
         """Close the read gate and best-effort clean up partially added entities."""
         self._diagnostics_session["enabled"] = False
+        self._request_scan_cancellation()
         for handler in tuple(self._diagnostics_entity_handlers):
             try:
                 await handler(False)
@@ -218,6 +233,11 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
         """Wait for a toggle already in progress and block new ones on unload."""
         async with self._diagnostics_toggle_lock:
             self._diagnostics_unloading = True
+
+    async def async_wait_for_diagnostics_queries(self) -> None:
+        """Wait for an in-flight manual read to stop before releasing the unit."""
+        async with self._diagnostics_query_lock:
+            pass
 
     def resume_diagnostics_after_failed_unload(self) -> None:
         """Allow toggles again if HA could not unload the config entry."""
@@ -248,24 +268,71 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
         self._last_poll_error = None
         if error is None:
             self._last_successful_poll_at = completed
-            return
+        else:
+            # Only publish the type and typed Modbus metadata, not arbitrary
+            # exception text (which might contain connection details).
+            self._last_poll_error = self._diagnostic_error(error)
+            if isinstance(error, ModbusExceptionError):
+                if error.block is not None and error.block.space in {"holding", "coil"}:
+                    start = error.block.address
+                    stop = start + error.block.count - 1
+                    self._last_poll_error += f", {error.block.space} PDU {start}-{stop}"
 
-        # Do not publish arbitrary exception text: it can contain hostnames,
-        # addresses or other details that must not leave the local system.
-        self._last_poll_error = type(error).__name__
-        if isinstance(error, ModbusExceptionError):
-            if error.exception_code is not None:
-                self._last_poll_error += f" (0x{error.exception_code:02X})"
-            if error.block is not None and error.block.space in {"holding", "coil"}:
-                start = error.block.address
-                stop = start + error.block.count - 1
-                self._last_poll_error += f", {error.block.space} PDU {start}-{stop}"
+        self._last_poll_text = self._format_last_poll()
+        # A failed initial refresh may have left controller metadata incomplete.
+        # Rebuild the static header only if those cached values actually change.
+        if (
+            self.extended_diagnostics_enabled
+            and self._diagnostic_static_summary is not None
+            and self._diagnostic_context_key != self._diagnostic_identity_key()
+        ):
+            self._diagnostic_static_summary = None
 
-        # HA notifies coordinator listeners after success or a transition to
-        # failure, but suppresses consecutive failed updates. Refresh just
-        # the diagnostics entity in that case, without changing poll health.
-        if self.extended_diagnostics_enabled and not self.last_update_success:
+        # HA suppresses consecutive failed coordinator callbacks. Refresh only
+        # the opted-in diagnostics in that case, without changing poll health.
+        if (
+            error is not None
+            and self.extended_diagnostics_enabled
+            and not self.last_update_success
+        ):
             self._notify_diagnostics()
+
+    @staticmethod
+    def _diagnostic_error(error: Exception) -> str:
+        """Format safe error metadata without exposing endpoint or secret values."""
+        label = type(error).__name__
+        if isinstance(error, ModbusExceptionError) and error.exception_code is not None:
+            label += f" (0x{error.exception_code:02X})"
+        return label
+
+    def _format_last_poll(self) -> str:
+        """Cache the complete last-poll section once per actual polling result."""
+        if self._last_poll_completed_at is None:
+            status = "Not yet polled"
+        elif self._last_poll_error is None:
+            status = "Successful"
+        else:
+            status = "Failed; cached values may be stale or incomplete"
+        lines = [
+            f"Status: {status}",
+            f"Completed: {self._last_poll_completed_at or '(none)'}",
+            f"Last successful: {self._last_successful_poll_at or '(none)'}",
+        ]
+        if self._last_poll_duration is not None:
+            lines.append(f"Duration: {self._last_poll_duration:.2f} s")
+        if self._last_poll_error is not None:
+            lines.append(f"Error: {self._last_poll_error}")
+        return "\n".join(lines)
+
+    def _diagnostic_identity_key(self) -> tuple[object, ...]:
+        """Only identity data that can become known after a failed first poll."""
+        info = self.device.info
+        return (
+            info.firmware_version,
+            info.hardware_version,
+            info.system_code,
+            frozenset(self.device.detected_sensors),
+        )
 
     def _communication_summary(self) -> tuple[str, ...]:
         """Describe only the configured transport and timing, never endpoints."""
@@ -319,11 +386,8 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
             ", ".join(spans[index : index + 8]) for index in range(0, len(spans), 8)
         )
 
-    def diagnostic_summary(self, versions: dict[str, str | None]) -> str | None:
-        """Format the human-readable summary only after explicit opt-in."""
-        if not self.extended_diagnostics_enabled:
-            return None
-
+    def _build_diagnostic_context(self, versions: dict[str, str | None]) -> str:
+        """Format the stable diagnostic context once, not on every state write."""
         device = self.device
         info = device.info
         firmware = info.firmware_version
@@ -332,12 +396,6 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
         system_code = (
             f"{info.system_code:.1f}" if info.system_code is not None else "unknown"
         )
-        if self._last_poll_completed_at is None:
-            poll_status = "Not yet polled"
-        elif self._last_poll_error is None:
-            poll_status = "Successful"
-        else:
-            poll_status = "Failed; cached values may be stale or incomplete"
         options = self.config_entry.options
         auto_matches = (
             options.get(CONF_AUTO_EXCLUSIONS_FIRMWARE) == device.firmware_reference
@@ -382,33 +440,196 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
                     + ((auto or "(none)") if auto_matches else "(firmware mismatch)"),
                 )
             )
-        lines.extend(
-            (
-                "",
-                "LAST POLLING RESULT (UTC)",
-                "-------------------------",
-                f"Status: {poll_status}",
-                f"Completed: {self._last_poll_completed_at or '(none)'}",
-                f"Last successful: {self._last_successful_poll_at or '(none)'}",
-            )
-        )
-        if self._last_poll_duration is not None:
-            lines.append(f"Duration: {self._last_poll_duration:.2f} s")
-        if self._last_poll_error is not None:
-            lines.append(f"Error: {self._last_poll_error}")
-        lines.extend(
-            (
-                "",
-                "MANUAL REGISTER QUERIES",
-                "-----------------------",
-                *(self._diagnostic_queries["registers"] or ["(none)"]),
-                "",
-                "MANUAL COIL QUERIES",
-                "-------------------",
-                *(self._diagnostic_queries["coils"] or ["(none)"]),
-            )
-        )
         return "\n".join(lines)
+
+    def diagnostic_attributes(
+        self, versions: dict[str, str | None]
+    ) -> dict[str, str | None]:
+        """Expose independently cached sections and assemble the copyable report."""
+        if not self.extended_diagnostics_enabled:
+            return {
+                "last_poll": None,
+                "register_queries": "",
+                "coil_queries": "",
+                "summary": None,
+            }
+        if self._diagnostic_static_summary is None:
+            self._diagnostic_static_summary = self._build_diagnostic_context(versions)
+            self._diagnostic_context_key = self._diagnostic_identity_key()
+        registers = self._diagnostic_queries["registers"]
+        coils = self._diagnostic_queries["coils"]
+        summary = "\n\n".join(
+            (
+                self._diagnostic_static_summary,
+                "LAST POLLING RESULT (UTC)\n-------------------------\n"
+                + self._last_poll_text,
+                "MANUAL REGISTER QUERIES\n-----------------------\n"
+                + (registers or "(none)"),
+                "MANUAL COIL QUERIES\n-------------------\n" + (coils or "(none)"),
+            )
+        )
+        return {
+            "last_poll": self._last_poll_text,
+            "register_queries": registers,
+            "coil_queries": coils,
+            "summary": summary,
+        }
+
+    @property
+    def diagnostic_address_list(self) -> str:
+        """Return the normalized session-local input without reparsing it."""
+        return self._diagnostics_session["address_list"]
+
+    def set_diagnostic_address_list(self, value: str) -> None:
+        """Validate and cache the selected addresses once when the field changes."""
+        if not self.extended_diagnostics_enabled or self._diagnostics_unloading:
+            return
+        try:
+            addresses = parse_address_list(
+                value, max_addresses=MAX_DIAGNOSTIC_ADDRESSES
+            )
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+        self._diagnostics_session["address_list"] = format_address_list(addresses)
+        self._diagnostics_session["addresses"] = tuple(sorted(addresses))
+
+    @staticmethod
+    def _diagnostic_read_blocks(addresses: tuple[int, ...]) -> list[tuple[int, int]]:
+        """Group only requested adjacent addresses, using the sniffer block size."""
+        blocks: list[tuple[int, int]] = []
+        for address in addresses:
+            if blocks:
+                start, count = blocks[-1]
+                if address == start + count and count < DEFAULT_BLOCK_SIZE:
+                    blocks[-1] = (start, count + 1)
+                    continue
+            blocks.append((address, 1))
+        return blocks
+
+    @staticmethod
+    def _diagnostic_address_label(space: str, address: int) -> str:
+        """Use zero-based PDU addresses, with the documented reference if valid."""
+        if space == "coils":
+            return f"PDU {address} (CL{address + 1})"
+        reference = REGISTER_REFERENCE_BASE + address
+        if reference <= REGISTER_REFERENCE_MAX:
+            return f"PDU {address} (HR{reference})"
+        return f"PDU {address}"
+
+    async def async_read_diagnostic_addresses(
+        self, space: Literal["registers", "coils"]
+    ) -> None:
+        """Read an explicit selection independently of the normal pooled read."""
+        if space not in {"registers", "coils"}:
+            raise ValueError("Invalid diagnostics address space")
+        if not self.extended_diagnostics_enabled or self._diagnostics_unloading:
+            return
+        addresses = self._diagnostics_session["addresses"]
+        if not addresses:
+            return
+        address_list = self.diagnostic_address_list
+        if self._scan_active:
+            raise HomeAssistantError("TROVIS datapoint scan is running")
+        async with self._diagnostics_query_lock:
+            if (
+                not self.extended_diagnostics_enabled
+                or self._diagnostics_unloading
+                or self._scan_active
+            ):
+                return
+            async with self._modbus_lock:
+                if (
+                    not self.extended_diagnostics_enabled
+                    or self._diagnostics_unloading
+                    or self._scan_active
+                ):
+                    return
+                lines = await self._async_read_diagnostic_blocks(
+                    space, addresses, address_list
+                )
+            # Keep a shareable chronological log. Never deduplicate or inspect
+            # earlier reports, including identical subsequent queries.
+            report = "\n".join(lines)
+            previous = self._diagnostic_queries[space]
+            self._diagnostic_queries[space] = (
+                previous + "\n\n" + report if previous else report
+            )
+            if self.extended_diagnostics_enabled and not self._diagnostics_unloading:
+                self._notify_diagnostics()
+
+    async def _async_read_diagnostic_blocks(
+        self, space: str, addresses: tuple[int, ...], address_list: str
+    ) -> list[str]:
+        """Read FC03 or FC01 through the unit used by the sniffer (lock held)."""
+        read = (
+            self.device._unit.read_holding_registers
+            if space == "registers"
+            else self.device._unit.read_coils
+        )
+        lines = [
+            f"{datetime.now(UTC).isoformat(timespec='seconds')} | "
+            f"{len(addresses)} address(es): {address_list}",
+        ]
+        pending = list(reversed(self._diagnostic_read_blocks(addresses)))
+        while pending:
+            if (
+                not self.extended_diagnostics_enabled
+                or self._diagnostics_unloading
+                or self._scan_active
+            ):
+                lines.append("Stopped: remaining addresses not queried")
+                break
+            address, count = pending.pop()
+            try:
+                values = await read(address, count)
+            except ModbusExceptionError as err:
+                if err.exception_code == 0x02:
+                    if count > 1:
+                        lower = count // 2
+                        pending.append((address + lower, count - lower))
+                        pending.append((address, lower))
+                    else:
+                        label = self._diagnostic_address_label(space, address)
+                        lines.append(f"  {label}: Illegal data address (0x02)")
+                    continue
+                lines.append(
+                    f"  PDU {address}-{address + count - 1}: "
+                    f"{self._diagnostic_error(err)}"
+                )
+                lines.append("Stopped on Modbus error")
+                break
+            except (ModbusError, OSError, TimeoutError) as err:
+                lines.append(
+                    f"  PDU {address}-{address + count - 1}: "
+                    f"{self._diagnostic_error(err)}"
+                )
+                lines.append("Stopped on communication error")
+                break
+            if len(values) < count or (space == "registers" and len(values) != count):
+                lines.append(
+                    f"  PDU {address}-{address + count - 1}: Incomplete response"
+                )
+                lines.append("Stopped on incomplete response")
+                break
+            for offset, raw in enumerate(values[:count]):
+                pdu = address + offset
+                label = self._diagnostic_address_label(space, pdu)
+                # The support report must not include serial number (HR40006)
+                # or a potentially readable write-access code (HR40145).
+                if space == "registers" and pdu in (5, 144):
+                    lines.append(f"  {label}: (redacted)")
+                    continue
+
+                value = int(raw)
+                if space == "registers":
+                    hexadecimal = f"0x{value:04X}"
+                    bits = f"{value:016b}"
+                else:
+                    hexadecimal = f"0x{value:X}"
+                    bits = f"{value:04b}"
+                binary = " ".join(bits[i : i + 4] for i in range(0, len(bits), 4))
+                lines.append(f"  {label}: {value} | {hexadecimal} | {binary}")
+        return lines
 
     @asynccontextmanager
     async def async_modbus_write_guard(self) -> AsyncIterator[None]:
@@ -424,15 +645,28 @@ class TrovisCoordinator(DataUpdateCoordinator[Trovis557x]):
                 )
             yield
 
+    def _request_scan_cancellation(self) -> None:
+        """Cancel an active scan once; its cleanup resumes normal polling."""
+        if (
+            self._scan_active
+            and self._scan_task is not None
+            and not self._scan_task.done()
+            and self.scan_status != "Cancelling"
+        ):
+            self.scan_status = "Cancelling"
+            self._scan_task.cancel()
+            self._notify_scan()
+
     def async_toggle_scan(self) -> None:
         """Start a fresh scan or request cancellation of the running scan."""
-        if self._scan_task is not None and not self._scan_task.done():
-            if self._scan_active and self.scan_status != "Cancelling":
-                self.scan_status = "Cancelling"
-                self._scan_task.cancel()
-                self._notify_scan()
+        if (
+            not self.extended_diagnostics_enabled
+            or self._diagnostics_unloading
+            or self._scan_unloading
+        ):
             return
-        if self._scan_unloading:
+        if self._scan_task is not None and not self._scan_task.done():
+            self._request_scan_cancellation()
             return
         self._scan_active = True
         self.update_interval = None

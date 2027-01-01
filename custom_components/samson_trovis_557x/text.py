@@ -1,4 +1,4 @@
-"""Text entities for per-controller Modbus read exclusions."""
+"""Text entities for per-controller Modbus read exclusions and diagnostics."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from . import TrovisEntity
+from . import TrovisEntity, async_setup_extended_diagnostics_entities
 from .const import CONF_EXCLUDED_COILS, CONF_EXCLUDED_REGISTERS
 from .coordinator import TrovisConfigEntry, TrovisCoordinator
 from .exclusion_state import CONF_AUTO_EXCLUSIONS_FIRMWARE, option_parts, with_manual
@@ -61,6 +61,11 @@ async def async_setup_entry(
     coordinator = entry.runtime_data
     async_add_entities(
         TrovisReadExclusionText(coordinator, description) for description in _TEXTS
+    )
+    await async_setup_extended_diagnostics_entities(
+        hass,
+        entry,
+        {"diagnostics_addresses": lambda: TrovisDiagnosticsAddressText(coordinator)},
     )
 
 
@@ -140,3 +145,29 @@ class TrovisReadExclusionText(TrovisEntity, TextEntity):
         self.async_write_ha_state()
         if self.hass.config_entries.async_update_entry(entry, options=options):
             self.hass.config_entries.async_schedule_reload(entry.entry_id)
+
+
+class TrovisDiagnosticsAddressText(TrovisEntity, TextEntity):
+    """Session-local selection for read-only Modbus diagnostics."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = True
+    _attr_native_min = 0
+    _attr_native_max = 255
+    _attr_mode = TextMode.TEXT
+    _attr_pattern = ADDRESS_LIST_PATTERN
+
+    def __init__(self, coordinator: TrovisCoordinator) -> None:
+        super().__init__(coordinator, "diagnostics_addresses", "controller", "text")
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.extended_diagnostics_enabled
+
+    @property
+    def native_value(self) -> str:
+        return self.coordinator.diagnostic_address_list
+
+    async def async_set_value(self, value: str) -> None:
+        self.coordinator.set_diagnostic_address_list(value)
+        self.async_write_ha_state()

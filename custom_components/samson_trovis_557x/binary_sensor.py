@@ -42,6 +42,7 @@ def _binary(
     translation_key: str | None = None,
     translation_placeholders: dict[str, str] | None = None,
     enabled: bool = True,
+    entity_category: EntityCategory | None = None,
     device_component: str | None = None,
     inverted: bool = False,
     device_field: bool = False,
@@ -56,7 +57,7 @@ def _binary(
         field=field,
         device_component=device_component,
         device_class=device_class,
-        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_category=entity_category,
         entity_registry_enabled_default=enabled,
         inverted=inverted,
         device_field=device_field,
@@ -70,6 +71,7 @@ _CONTROLLER: tuple[TrovisBinaryDescription, ...] = (
         "Fault",
         BinarySensorDeviceClass.PROBLEM,
         key="general_fault",
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
     _binary("controller", "summer_active", "Summer mode", key="summer_active"),
     _binary(
@@ -507,6 +509,7 @@ def _added_override_binary_descriptions(
                     metadata.description,
                     key=f"{component_name}_{field}",
                     enabled=False,
+                    entity_category=EntityCategory.DIAGNOSTIC,
                     inverted=metadata.boolean.inverted,
                 )
             )

@@ -15,9 +15,14 @@ def test_scan_buttons_and_root_sensor_are_connected() -> None:
     coordinator = (COMPONENT / "coordinator.py").read_text(encoding="utf-8")
     init = (COMPONENT / "__init__.py").read_text(encoding="utf-8")
     assert "ZZ - Sniffer Start / Stop (takes time!)" in button
-    assert "TrovisDatapointScanButton(entry.runtime_data)" in button
+    assert (
+        '"datapoint_scan": lambda: TrovisDatapointScanButton(entry.runtime_data)'
+        in button
+    )
     assert '"controller",\n            "button"' in button
-    assert "TrovisModbusAddressScanSensor(coordinator)" in sensor
+    assert (
+        '"datapoint_scan": lambda: TrovisModbusAddressScanSensor(coordinator)' in sensor
+    )
     assert '"controller",\n            "sensor"' in sensor
     assert "_unrecorded_attributes = frozenset({MATCH_ALL})" in sensor
     assert "register_scan_listener(self.async_write_ha_state)" in sensor
@@ -50,15 +55,32 @@ def test_translations_are_complete() -> None:
     german = json.loads((COMPONENT / "translations" / "de.json").read_text())
     assert strings == english
     for value in (strings, german):
-        assert value["entity"]["button"]["datapoint_scan"]["name"]
-        assert (
-            value["entity"]["sensor"]["datapoint_scan"]["name"] == "ZZ - Sniffer Status"
-        )
+        for key in ("diagnostics_read_registers", "diagnostics_read_coils"):
+            assert value["entity"]["button"][key]["name"]
+        assert value["entity"]["text"]["diagnostics_addresses"]["name"]
+    assert (
+        strings["entity"]["sensor"]["datapoint_scan"]["name"] == "ZZ - Sniffer Status"
+    )
     assert strings["entity"]["button"]["datapoint_scan"]["name"] == (
         "ZZ - Sniffer Start / Stop (takes time!)"
     )
     assert german["entity"]["button"]["datapoint_scan"]["name"] == (
-        "ZZ - Sniffer Start / Stop (dauert!)"
+        "Diagnose - Sniffer starten"
+    )
+    assert (
+        german["entity"]["sensor"]["datapoint_scan"]["name"]
+        == "Diagnose - Sniffer status"
+    )
+    assert (
+        german["entity"]["button"]["diagnostics_read_coils"]["name"]
+        == "Diagnose - Coils lesen"
+    )
+    assert (
+        german["entity"]["button"]["diagnostics_read_registers"]["name"]
+        == "Diagnose - Register lesen"
+    )
+    assert german["entity"]["text"]["diagnostics_addresses"]["name"] == (
+        "Diagnose - Adressen eingeben (max. 100; 0-basiert, z.B. '3,5-6,8')"
     )
 
 
@@ -80,6 +102,12 @@ def _diagnostics_coordinator_module() -> dict:
             self.update_interval = update_interval
             self.last_update_success = True
 
+        def async_set_updated_data(self, data):
+            self.data = data
+
+        async def async_refresh(self):
+            await self._async_update_data()
+
         async def _async_diagnose_illegal_address(self, error):
             pass
 
@@ -100,6 +128,11 @@ def _diagnostics_coordinator_module() -> dict:
         "ModbusExceptionError": ModbusExceptionError,
         "UpdateFailed": UpdateFailed,
         "HomeAssistantError": RuntimeError,
+        "REGISTER_REFERENCE_BASE": 40001,
+        "REGISTER_REFERENCE_MAX": 99999,
+        "DEFAULT_BLOCK_SIZE": 32,
+        "REGISTER_COUNT": 10000,
+        "COIL_COUNT": 10000,
         "asyncio": asyncio,
         "datetime": datetime,
         "UTC": UTC,
@@ -156,8 +189,27 @@ def _diagnostics_coordinator_module() -> dict:
         "_notify_diagnostics",
         "_record_poll_result",
         "_format_read_ranges",
-        "diagnostic_summary",
+        "_diagnostic_error",
+        "_format_last_poll",
+        "_diagnostic_identity_key",
+        "_build_diagnostic_context",
+        "diagnostic_attributes",
+        "diagnostic_address_list",
+        "set_diagnostic_address_list",
+        "_diagnostic_read_blocks",
+        "_diagnostic_address_label",
+        "async_read_diagnostic_addresses",
+        "_async_read_diagnostic_blocks",
+        "async_wait_for_diagnostics_queries",
         "_async_update_data",
+        "scan_active",
+        "register_scan_listener",
+        "_notify_scan",
+        "_request_scan_cancellation",
+        "async_toggle_scan",
+        "_scan_progress",
+        "_async_run_scan",
+        "async_stop_scan_for_unload",
     }
     coordinator.body = [
         node for node in coordinator.body if getattr(node, "name", "") in methods
@@ -223,7 +275,7 @@ def test_live_diagnostics_summary() -> None:
     )
 
     def summary():
-        return coordinator.diagnostic_summary(versions)
+        return coordinator.diagnostic_attributes(versions)["summary"]
 
     assert not coordinator.extended_diagnostics_enabled
     assert summary() is None
@@ -273,6 +325,11 @@ def test_live_diagnostics_summary() -> None:
     assert "private" not in initial
     assert "9876" not in initial
     assert "Duration:" in summary()
+    attributes = coordinator.diagnostic_attributes(versions)
+    assert attributes["last_poll"] in initial
+    assert attributes["register_queries"] == attributes["coil_queries"] == ""
+    static_context = coordinator._diagnostic_static_summary
+    assert static_context is not None
     device.async_update.assert_awaited_once()
     last_success = coordinator._last_successful_poll_at
     assert last_success is not None
@@ -296,6 +353,7 @@ def test_live_diagnostics_summary() -> None:
         assert "ModbusExceptionError (0x02), holding PDU 13-14" in summary()
         assert "secret-host" not in summary()
         assert coordinator._last_successful_poll_at == last_success
+        assert coordinator._diagnostic_static_summary is static_context
         assert len(notifications) == attempt
         coordinator.last_update_success = False
     unsubscribe()
@@ -309,31 +367,31 @@ def test_live_diagnostics_summary() -> None:
     assert summary() == paused
     assert device.async_update.await_count == 3
 
-    # Future manual queries will append to these lists, not to the cache.
-    coordinator._diagnostic_queries["registers"].append("query 1")
-    coordinator._diagnostic_queries["coils"].append("query 2")
+    # Independent session histories survive only entry reloads.
+    coordinator._diagnostic_queries["registers"] = "query 1"
+    coordinator._diagnostic_queries["coils"] = "query 2"
     reloaded = coordinator_type(hass, entry, device)
     assert reloaded.extended_diagnostics_enabled
-    assert "query 1" in reloaded.diagnostic_summary(versions)
-    assert "query 2" in reloaded.diagnostic_summary(versions)
+    assert "query 1" in reloaded.diagnostic_attributes(versions)["summary"]
+    assert "query 2" in reloaded.diagnostic_attributes(versions)["summary"]
     asyncio.run(reloaded.async_set_extended_diagnostics_enabled(False))
-    assert reloaded.diagnostic_summary(versions) is None
+    assert reloaded.diagnostic_attributes(versions)["summary"] is None
     asyncio.run(reloaded.async_set_extended_diagnostics_enabled(True))
-    assert "query 1" in reloaded.diagnostic_summary(versions)
+    assert "query 1" in reloaded.diagnostic_attributes(versions)["summary"]
     other_entry = SimpleNamespace(**{**vars(entry), "entry_id": "other-controller"})
     other = coordinator_type(hass, other_entry, device)
     assert not other.extended_diagnostics_enabled
     asyncio.run(other.async_set_extended_diagnostics_enabled(True))
-    assert "query 1" not in other.diagnostic_summary(versions)
+    assert "query 1" not in other.diagnostic_attributes(versions)["summary"]
     fresh = coordinator_type(SimpleNamespace(data={}), entry, device)
     assert not fresh.extended_diagnostics_enabled
     asyncio.run(fresh.async_set_extended_diagnostics_enabled(True))
-    assert "query 1" not in fresh.diagnostic_summary(versions)
+    assert "query 1" not in fresh.diagnostic_attributes(versions)["summary"]
     asyncio.run(module["async_remove_entry"](hass, entry))
     newly_added = coordinator_type(hass, entry, device)
     assert not newly_added.extended_diagnostics_enabled
     asyncio.run(newly_added.async_set_extended_diagnostics_enabled(True))
-    assert "query 1" not in newly_added.diagnostic_summary(versions)
+    assert "query 1" not in newly_added.diagnostic_attributes(versions)["summary"]
     assert other_entry.entry_id in hass.data[module["DIAGNOSTICS_SESSION_STATE"]]
 
 
@@ -423,3 +481,266 @@ def test_dynamic_diagnostics_toggle_is_serialized_and_unload_safe() -> None:
 
     asyncio.run(exercise())
     coordinator.device.async_update.assert_not_awaited()
+
+
+def test_manual_diagnostic_queries_are_read_only_session_history() -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    import pytest
+
+    module = _diagnostics_coordinator_module()
+    error = module["ModbusExceptionError"]("secret endpoint")
+    error.exception_code = 2
+    error.block = None
+
+    async def registers(address, count):
+        if address <= 7 < address + count:
+            raise error
+        return [
+            65535 if pdu == 8 else 1000 + pdu for pdu in range(address, address + count)
+        ]
+
+    unit = SimpleNamespace(
+        read_holding_registers=AsyncMock(side_effect=registers),
+        read_coils=AsyncMock(
+            side_effect=lambda address, count: [
+                bool(pdu % 2) for pdu in range(address, address + count)
+            ]
+        ),
+    )
+    device = SimpleNamespace(
+        _unit=unit,
+        async_update=AsyncMock(),
+        model=5578,
+        firmware_reference=263,
+        info=SimpleNamespace(
+            firmware_version="2.63",
+            hardware_version="1.00",
+            system_code=6.1,
+            register_ranges=((0, 4), (9, 20)),
+            coil_ranges=((0, 4),),
+        ),
+        detected_sensors={"af1"},
+        excluded_registers={5, 6, 7, 8, 144},
+        excluded_coils={5},
+    )
+    hass = SimpleNamespace(data={})
+    entry = SimpleNamespace(
+        entry_id="test-controller",
+        title="test-controller",
+        data={"type": "tcp", "unit_id": 246},
+        options={},
+    )
+    coordinator_type = module["TrovisCoordinator"]
+    coordinator = coordinator_type(hass, entry, device)
+    versions = {
+        "integration_version": "v2027.01.1",
+        "library_version": "3.3.5",
+        "modbus_connection_version": "4.12.8",
+        "tmodbus_version": "1.1.0",
+    }
+
+    async def exercise():
+        await coordinator.async_read_diagnostic_addresses("registers")
+        coordinator.set_diagnostic_address_list("3,5-8,144")
+        assert coordinator.diagnostic_address_list == ""
+        await coordinator.async_set_extended_diagnostics_enabled(True)
+        await coordinator.async_read_diagnostic_addresses("coils")
+        unit.read_coils.assert_not_awaited()
+        unit.read_holding_registers.assert_not_awaited()
+        coordinator.set_diagnostic_address_list("3,5-8,144,6")
+        assert coordinator.diagnostic_address_list == "3,5-8,144"
+        with pytest.raises(RuntimeError, match="at most 100"):
+            coordinator.set_diagnostic_address_list("0-100")
+        assert coordinator.diagnostic_address_list == "3,5-8,144"
+        initial_poll = coordinator.diagnostic_attributes(versions)["last_poll"]
+        await coordinator.async_read_diagnostic_addresses("registers")
+        first = coordinator.diagnostic_attributes(versions)["register_queries"]
+        assert first
+        for line in (
+            "PDU 3 (HR40004): 1003 | 0x03EB | 0000 0011 1110 1011",
+            "PDU 5 (HR40006): (redacted)",
+            "PDU 6 (HR40007): 1006 | 0x03EE | 0000 0011 1110 1110",
+            "PDU 7 (HR40008): Illegal data address (0x02)",
+            "PDU 8 (HR40009): 65535 | 0xFFFF | 1111 1111 1111 1111",
+            "PDU 144 (HR40145): (redacted)",
+        ):
+            assert "  " + line in first.splitlines()
+        assert "secret endpoint" not in first
+        assert "1005" not in first
+        assert "1144" not in first
+        for call in unit.read_holding_registers.await_args_list:
+            start, count = call.args
+            assert set(range(start, start + count)) <= {3, 5, 6, 7, 8, 144}
+        await coordinator.async_read_diagnostic_addresses("registers")
+        await coordinator.async_read_diagnostic_addresses("coils")
+        attributes = coordinator.diagnostic_attributes(versions)
+        assert attributes["register_queries"].startswith(first + "\n\n")
+        assert attributes["register_queries"].count("PDU 3 (HR40004)") == 2
+        coil_lines = attributes["coil_queries"].splitlines()
+        assert "  PDU 5 (CL6): 1 | 0x1 | 0001" in coil_lines
+        assert "  PDU 6 (CL7): 0 | 0x0 | 0000" in coil_lines
+        assert len(coil_lines) == 7
+        assert attributes["last_poll"] == initial_poll
+        assert attributes["register_queries"] in attributes["summary"]
+        assert attributes["coil_queries"] in attributes["summary"]
+        assert attributes["last_poll"] in attributes["summary"]
+        device.async_update.assert_not_awaited()
+        assert device.excluded_registers == {5, 6, 7, 8, 144}
+        assert device.excluded_coils == {5}
+        assert entry.options == {}
+        cached_registers = attributes["register_queries"]
+        await coordinator._async_update_data()
+        assert (
+            coordinator.diagnostic_attributes(versions)["register_queries"]
+            is cached_registers
+        )
+        assert (
+            "Status: Successful"
+            in coordinator.diagnostic_attributes(versions)["last_poll"]
+        )
+
+        unit.read_holding_registers.reset_mock()
+        coordinator._scan_active = True
+        with pytest.raises(RuntimeError, match="scan is running"):
+            await coordinator.async_read_diagnostic_addresses("registers")
+        coordinator._scan_active = False
+        await coordinator.async_set_extended_diagnostics_enabled(False)
+        await coordinator.async_read_diagnostic_addresses("registers")
+        unit.read_holding_registers.assert_not_awaited()
+        await coordinator.async_set_extended_diagnostics_enabled(True)
+        assert (
+            coordinator.diagnostic_attributes(versions)["register_queries"]
+            is cached_registers
+        )
+        reloaded = coordinator_type(hass, entry, device)
+        assert reloaded.diagnostic_address_list == "3,5-8,144"
+        assert (
+            reloaded.diagnostic_attributes(versions)["register_queries"]
+            is cached_registers
+        )
+        fresh = coordinator_type(SimpleNamespace(data={}), entry, device)
+        assert fresh.diagnostic_address_list == ""
+        assert fresh.diagnostic_attributes(versions)["register_queries"] == ""
+        # A failed communication stops the request, rather than retrying all
+        # remaining blocks individually.
+        unit.read_holding_registers.side_effect = TimeoutError("private endpoint")
+        await coordinator.async_read_diagnostic_addresses("registers")
+        unit.read_holding_registers.assert_awaited_once_with(3, 1)
+        result = coordinator.diagnostic_attributes(versions)["register_queries"]
+        assert "Stopped on communication error" in result
+        assert "private endpoint" not in result
+        await coordinator.async_prepare_diagnostics_unload()
+        await coordinator.async_wait_for_diagnostics_queries()
+        await coordinator.async_read_diagnostic_addresses("registers")
+        assert unit.read_holding_registers.await_count == 1
+
+    asyncio.run(exercise())
+
+
+def test_diagnostics_query_entities_share_the_opt_in_gate() -> None:
+    text = (COMPONENT / "text.py").read_text()
+    button = (COMPONENT / "button.py").read_text()
+    assert "async_setup_extended_diagnostics_entities(" in text
+    assert "async_setup_extended_diagnostics_entities(" in button
+    assert "set_diagnostic_address_list(value)" in text
+    assert "async_read_diagnostic_addresses(self._space)" in button
+    assert "self.coordinator.extended_diagnostics_enabled" in text
+    assert "self.coordinator.extended_diagnostics_enabled" in button
+    assert '"diagnostics_addresses", "controller", "text"' in text
+
+
+def test_scan_is_opt_in_and_disabling_restores_polling() -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    module = _diagnostics_coordinator_module()
+    device = SimpleNamespace(
+        model=5578,
+        info=SimpleNamespace(
+            firmware_version="2.63", hardware_version="1.00", system_code=6.1
+        ),
+        firmware_reference=263,
+        _unit=object(),
+        async_update=AsyncMock(),
+    )
+
+    def background_task(hass, coro, *, name, eager_start):
+        return asyncio.create_task(coro, name=name)
+
+    coordinator = module["TrovisCoordinator"](
+        SimpleNamespace(data={}),
+        SimpleNamespace(
+            entry_id="test-controller",
+            title="test-controller",
+            data={"type": "tcp", "unit_id": 246},
+            options={},
+            async_create_background_task=background_task,
+        ),
+        device,
+    )
+
+    async def exercise():
+        started = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def scan(*args, **kwargs):
+            started.set()
+            await finish.wait()
+            return SimpleNamespace(
+                status="Complete", report="Scan report", requests=10, elapsed_seconds=1
+            )
+
+        module["async_scan_datapoints"] = AsyncMock(side_effect=scan)
+        coordinator.async_toggle_scan()
+        assert coordinator._scan_task is None
+        assert not coordinator.scan_active
+
+        await coordinator.async_set_extended_diagnostics_enabled(True)
+        coordinator.async_toggle_scan()
+        task = coordinator._scan_task
+        assert task is not None
+        assert coordinator.scan_active
+        assert coordinator.update_interval is None
+        await started.wait()
+        finish.set()
+        await task
+        assert coordinator.scan_status == "Complete"
+        assert coordinator.scan_report == "Scan report"
+        assert not coordinator.scan_active
+        assert coordinator.update_interval == coordinator._polling_interval
+
+        await coordinator.async_set_extended_diagnostics_enabled(False)
+        coordinator.async_toggle_scan()
+        assert coordinator._scan_task is None
+        assert coordinator.scan_report == "Scan report"
+        await coordinator.async_set_extended_diagnostics_enabled(True)
+        assert coordinator.scan_report == "Scan report"
+
+        started.clear()
+        finish.clear()
+        coordinator.async_toggle_scan()
+        task = coordinator._scan_task
+        await started.wait()
+        assert coordinator.scan_active
+        await coordinator.async_set_extended_diagnostics_enabled(False)
+        # Repeated OFF cannot double-cancel; a stale button cannot start a scan.
+        await coordinator.async_set_extended_diagnostics_enabled(False)
+        coordinator.async_toggle_scan()
+        await task
+        assert coordinator.scan_status == "Cancelled"
+        assert coordinator.scan_report is None
+        assert not coordinator.scan_active
+        assert coordinator._scan_task is None
+        assert coordinator.update_interval == coordinator._polling_interval
+        assert device.async_update.await_count == 2
+
+        await coordinator.async_set_extended_diagnostics_enabled(True)
+        await coordinator.async_prepare_diagnostics_unload()
+        coordinator.async_toggle_scan()
+        assert coordinator._scan_task is None
+
+    asyncio.run(exercise())

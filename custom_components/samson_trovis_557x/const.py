@@ -7,6 +7,7 @@ from typing import Final
 
 DOMAIN: Final = "samson_trovis_557x"
 DIAGNOSTICS_SESSION_STATE: Final = f"{DOMAIN}_diagnostics_session_state"
+MAX_DIAGNOSTIC_ADDRESSES: Final = 100
 
 CONF_CONNECTION: Final = "connection"
 CONF_CONNECTION_TYPE: Final = "type"
