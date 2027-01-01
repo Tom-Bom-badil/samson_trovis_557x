@@ -381,6 +381,7 @@ def sensor_code():
             "tmodbus_version": "1.1.0",
         },
         "SensorStateClass": SimpleNamespace(MEASUREMENT="measurement"),
+        "SensorDeviceClass": SimpleNamespace(ENUM="enum"),
         "ConfigEntryState": SimpleNamespace(
             LOADED="loaded", SETUP_IN_PROGRESS="setup_in_progress"
         ),
@@ -622,7 +623,9 @@ def test_extended_diagnostics_switch_controls_sensor(sensor_code):
     assert diagnostics.available
     assert diagnostics.entity_id == "sensor.user_renamed_diagnostics"
     assert diagnostics.key == switch.key
-    assert diagnostics._attr_native_value == "v2027.01.1"
+    assert diagnostics._attr_native_value == "see_attributes"
+    assert diagnostics._attr_device_class == "enum"
+    assert diagnostics._attr_options == ["see_attributes"]
     assert diagnostics._attr_extra_state_attributes == {
         "integration_version": "v2027.01.1",
         "library_version": "3.3.5",
@@ -736,7 +739,7 @@ def test_missing_software_version_remains_available(sensor_code):
     }
     entity = sensor_code.TrovisExtendedDiagnosticsSensor(coordinator, versions)
     assert entity.available
-    assert entity._attr_native_value is None
+    assert entity._attr_native_value == "see_attributes"
     assert entity._attr_extra_state_attributes == versions
     assert entity._attr_extra_state_attributes is not versions
 
@@ -886,6 +889,14 @@ class SoftwareVersionTests(unittest.TestCase):
                     else f"{name} - values"
                 )
                 self.assertEqual(sensors["extended_diagnostics"]["name"], sensor_name)
+                self.assertEqual(
+                    sensors["extended_diagnostics"]["state"],
+                    {
+                        "see_attributes": "Siehe Attribute"
+                        if path.endswith("/de.json")
+                        else "See attributes"
+                    },
+                )
                 self.assertEqual(
                     data["entity"]["switch"]["extended_diagnostics"]["name"], name
                 )

@@ -133,7 +133,10 @@
         "name": "Controller: Model code"
       },
       "extended_diagnostics": {
-        "name": "Extended diagnostics - values"
+        "name": "Extended diagnostics - values",
+        "state": {
+          "see_attributes": "See attributes"
+        }
       },
       "controller_firmware": {
         "name": "Controller: Firmware"

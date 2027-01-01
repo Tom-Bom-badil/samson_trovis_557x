@@ -133,7 +133,10 @@
         "name": "Regler: Modellcode"
       },
       "extended_diagnostics": {
-        "name": "Diagnose - Werte"
+        "name": "Diagnose - Werte",
+        "state": {
+          "see_attributes": "Siehe Attribute"
+        }
       },
       "controller_firmware": {
         "name": "Regler: Firmware"

@@ -1193,6 +1193,9 @@ class TrovisExtendedDiagnosticsSensor(TrovisEntity, SensorEntity):
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_entity_registry_enabled_default = True
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["see_attributes"]
+    _attr_native_value = "see_attributes"
     _unrecorded_attributes = frozenset(
         {"summary", "last_poll", "register_queries", "coil_queries"}
     )
@@ -1203,7 +1206,6 @@ class TrovisExtendedDiagnosticsSensor(TrovisEntity, SensorEntity):
         software_versions: dict[str, str | None],
     ) -> None:
         super().__init__(coordinator, "extended_diagnostics", "controller", "sensor")
-        self._attr_native_value = software_versions["integration_version"]
         self._attr_extra_state_attributes = dict(software_versions)
 
     @property
