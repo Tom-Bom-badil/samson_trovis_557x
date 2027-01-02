@@ -513,6 +513,15 @@
       "year": {
         "name": "Current year"
       },
+      "outdoor_cutoff_day": {
+        "name": "{component} - Outdoor temperature cutoff (day)"
+      },
+      "outdoor_cutoff_night": {
+        "name": "{component} - Outdoor temperature cutoff (night)"
+      },
+      "outdoor_activation_day": {
+        "name": "{component} - Outdoor temperature activation threshold (day)"
+      },
       "room_setpoint_day": {
         "name": "{component} - Room setpoint day"
       },
@@ -883,6 +892,9 @@
     }
   },
   "exceptions": {
+    "outdoor_threshold_unavailable": {
+      "message": "The Rk1 outdoor temperature threshold is currently unavailable."
+    },
     "not_simulation_entity": {
       "message": "Entity {entity_id} is not a TROVIS heating-curve simulation helper."
     },
