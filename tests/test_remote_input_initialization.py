@@ -308,6 +308,13 @@ def sensor_code():
         next(
             node
             for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "TrovisUnassignedSensor"
+        )
+    )
+    nodes.append(
+        next(
+            node
+            for node in tree.body
             if isinstance(node, ast.ClassDef)
             and node.name == "TrovisExtendedDiagnosticsSensor"
         )
@@ -381,7 +388,7 @@ def sensor_code():
             "tmodbus_version": "1.1.0",
         },
         "SensorStateClass": SimpleNamespace(MEASUREMENT="measurement"),
-        "SensorDeviceClass": SimpleNamespace(ENUM="enum"),
+        "SensorDeviceClass": SimpleNamespace(ENUM="enum", TEMPERATURE="temperature"),
         "ConfigEntryState": SimpleNamespace(
             LOADED="loaded", SETUP_IN_PROGRESS="setup_in_progress"
         ),
@@ -903,3 +910,26 @@ class SoftwareVersionTests(unittest.TestCase):
                 self.assertNotIn("diagnostics", sensors)
                 self.assertNotIn("integration_version", sensors)
                 self.assertNotIn("library_version", sensors)
+
+
+def test_unassigned_sensor_is_added_after_successful_poll(sensor_code):
+    coordinator = _Coordinator()
+    reading = SimpleNamespace(
+        field="vf2",
+        maker_reference=40014,
+        label="VF?",
+        candidate_sensor_keys=("vf2", "vf3", "vf4"),
+        unit="°C",
+    )
+    coordinator.device.unassigned_sensor_readings = (reading,)
+    coordinator.device.unassigned_sensor_value = lambda reading: 31.5
+    entry, entities = _setup(sensor_code, coordinator)
+    assert "sensor_unassigned_hr40014" not in _by_key(entities)
+    coordinator.last_update_success = True
+    coordinator.update()
+    sensor = _by_key(entities)["sensor_unassigned_hr40014"]
+    assert sensor.native_value == 31.5
+    assert sensor._attr_native_unit_of_measurement == "°C"
+    assert sensor._attr_extra_state_attributes["register"] == 40014
+    coordinator.update()
+    assert sum(entity.key == sensor.key for entity in entities) == 1

@@ -153,6 +153,9 @@
       "outdoor_temperature_2": {
         "name": "AF2 outdoor sensor 2"
       },
+      "unassigned_sensor": {
+        "name": "{label} (HR{register})"
+      },
       "flow_temperature_1": {
         "name": "VF1 flow sensor 1"
       },

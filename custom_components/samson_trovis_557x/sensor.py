@@ -850,7 +850,7 @@ async def async_setup_entry(
     entry: TrovisConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up Trovis sensors; defer unresolved FG entities only."""
+    """Set up measurements, deferring role-dependent inputs until a good poll."""
     coordinator = entry.runtime_data
     device = coordinator.device
     descriptions = list(_GLOBAL)
@@ -889,10 +889,12 @@ async def async_setup_entry(
 
     for description in descriptions:
         remote_input = _is_remote_input(description)
-        if remote_input and not coordinator.last_update_success:
-            # The first pooled read may not have populated any selectors.
-            # Keep only previously detected or explicitly added readable FG
-            # fields as candidates; recheck logical availability after recovery.
+        if (
+            not coordinator.last_update_success
+            and description.component == "sensors"
+            and (remote_input or description.field not in device.available_sensor_keys)
+        ):
+            # Defer role-dependent measurements until the first good poll.
             if (
                 description.field in device.detected_sensors
                 or description.field
@@ -906,6 +908,16 @@ async def async_setup_entry(
             pending[description.key] = description
             continue
         entities.append(make_sensor(description))
+
+    # Neutral measurements do not participate in role-dependent calculations.
+    # After an unsuccessful first poll, wait for the same recovery callback as
+    # the remote inputs rather than guessing from incomplete selectors.
+    pending_unassigned = not coordinator.last_update_success
+    if not pending_unassigned:
+        entities.extend(
+            TrovisUnassignedSensor(coordinator, reading)
+            for reading in getattr(device, "unassigned_sensor_readings", ())
+        )
 
     entities.extend(
         TrovisHeatingCurveSimulationSensor(coordinator, index)
@@ -928,7 +940,7 @@ async def async_setup_entry(
         },
     )
 
-    if not pending:
+    if not pending and not pending_unassigned:
         return
 
     unsubscribe = None
@@ -944,7 +956,8 @@ async def async_setup_entry(
 
     @callback
     def add_ready_remote_inputs() -> None:
-        """Add each deferred FG entity once its role is known."""
+        """Add deferred measurements after a successful polling cycle."""
+        nonlocal pending_unassigned
         if (
             entry.state
             not in (ConfigEntryState.LOADED, ConfigEntryState.SETUP_IN_PROGRESS)
@@ -955,18 +968,59 @@ async def async_setup_entry(
         ready: list[SensorEntity] = []
         for key, description in tuple(pending.items()):
             if not _description_supported(coordinator, description):
+                if not _is_remote_input(description):
+                    del pending[key]
                 continue
-            if _remote_input_unit(coordinator, description) is None:
+            if (
+                _is_remote_input(description)
+                and _remote_input_unit(coordinator, description) is None
+            ):
                 continue
             ready.append(make_sensor(description))
             del pending[key]
+        if pending_unassigned:
+            ready.extend(
+                TrovisUnassignedSensor(coordinator, reading)
+                for reading in getattr(device, "unassigned_sensor_readings", ())
+            )
+            pending_unassigned = False
         if ready:
             async_add_entities(ready)
-        if not pending:
+        if not pending and not pending_unassigned:
             stop_pending()
 
     unsubscribe = coordinator.async_add_listener(add_ready_remote_inputs)
     entry.async_on_unload(stop_pending)
+
+
+class TrovisUnassignedSensor(TrovisEntity, SensorEntity):
+    """Normal measurement whose logical sensor role could not be established."""
+
+    def __init__(self, coordinator: TrovisCoordinator, reading) -> None:
+        super().__init__(
+            coordinator,
+            f"sensor_unassigned_hr{reading.maker_reference}",
+            "sensors",
+            "sensor",
+            translation_key="unassigned_sensor",
+            translation_placeholders={
+                "label": reading.label,
+                "register": str(reading.maker_reference),
+            },
+        )
+        self._reading = reading
+        self._attr_native_unit_of_measurement = reading.unit
+        if reading.unit == "°C":
+            self._attr_device_class = SensorDeviceClass.TEMPERATURE
+            self._attr_state_class = SensorStateClass.MEASUREMENT
+        self._attr_extra_state_attributes = {
+            "register": reading.maker_reference,
+            "candidate_sensor_keys": list(reading.candidate_sensor_keys),
+        }
+
+    @property
+    def native_value(self) -> float | int | None:
+        return self.coordinator.device.unassigned_sensor_value(self._reading)
 
 
 class TrovisSensor(TrovisEntity, SensorEntity):
